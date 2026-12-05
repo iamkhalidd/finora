@@ -14,7 +14,7 @@ const FULL_SCREEN = [/\/new$/, /\/edit$/, /^\/transactions\/\d+$/];
 // Dashboards and lists use the full desktop width; forms and settings stay one readable column
 const WIDE = [/^\/dashboard$/, /^\/transactions$/, /^\/imports$/, /^\/budgets$/, /^\/trades$/, /^\/trades\/stats$/, /^\/trades\/\d+$/];
 // Screens with their own primary action don't need the floating "add" button
-const NO_FAB = [/^\/profile/, /^\/imports/, /^\/budgets/];
+const NO_FAB = [/^\/profile/, /^\/imports/, /^\/budgets/, /^\/assistant/];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();

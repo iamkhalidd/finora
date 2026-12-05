@@ -10,14 +10,14 @@ const display = Bricolage_Grotesque({ subsets: ["latin"], weight: ["600", "700",
 // Only these Material Symbols are downloaded (a few KB instead of ~1MB).
 // Add any new <Icon name="..."> here.
 const ICON_NAMES = [
-  "account_balance", "account_balance_wallet", "add", "add_card", "add_link", "arrow_back", "assistant", "autorenew",
+  "account_balance", "account_balance_wallet", "add", "add_card", "add_comment", "add_link", "arrow_back", "assistant", "autorenew",
   "badge", "bolt", "candlestick_chart", "category", "celebration", "check", "check_circle",
   "chevron_left", "chevron_right", "close", "cloud_off", "content_copy", "content_paste",
   "contrast", "currency_exchange", "delete", "directions_car", "done_all", "edit", "error",
-  "family_restroom", "flight", "home", "hourglass_top", "inbox", "link_off", "reply", "settings", "sync", "wb_sunny", "insights", "live_tv", "local_gas_station", "lock",
+  "family_restroom", "flight", "forum", "history", "home", "hourglass_top", "inbox", "link_off", "reply", "settings", "sync", "wb_sunny", "insights", "live_tv", "local_gas_station", "lock",
   "logout", "mail", "mark_email_read", "medical_services", "more_horiz", "north_east",
   "open_in_new", "payments", "person", "pie_chart", "receipt_long", "redeem", "refresh", "remove",
-  "restaurant", "savings", "schedule", "school", "search", "search_off", "shopping_bag",
+  "restaurant", "savings", "schedule", "school", "search", "search_off", "send", "shopping_bag",
   "smartphone", "south_west", "storefront", "task_alt", "trending_up", "visibility",
   "visibility_off", "volunteer_activism", "warning", "work",
 ];

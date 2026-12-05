@@ -3,21 +3,24 @@ from typing import List, Optional
 from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import RedirectResponse
-from sqlalchemy import and_, select
+from sqlalchemy import and_, delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import get_current_user
 from app.core import actions as action_log
-from app.core import mail
+from app.core import agent, mail
 from app.core.config import settings
 from app.core.crypto import encryption_configured
 from app.core.queue import enqueue, redis_configured, worker_heartbeat
 from app.db.session import get_db
 from app.integrations import deepseek, google
-from app.models.assistant import AssistantAction, AssistantBriefing, ConnectedAccount, EmailMessage
+from app.models.assistant import (
+    AssistantAction, AssistantBriefing, AssistantChat, AssistantChatMessage, ConnectedAccount, EmailMessage,
+)
 from app.models.user import User
 from app.schemas.assistant import (
     ActionEdit, AssistantActionOut, AssistantSettingsOut, AssistantSettingsUpdate, AssistantStatus,
-    BriefingOut, ConnectedAccountOut, DraftRequest, EmailOut, FollowUpOut, SyncResult,
+    BriefingOut, ChatMessageIn, ChatOut, ChatSummaryOut, ConnectedAccountOut, DraftRequest, EmailOut,
+    FollowUpOut, SyncResult,
 )
 
 router = APIRouter()
@@ -295,3 +298,62 @@ async def briefing_now(db: AsyncSession = Depends(get_db), user: User = Depends(
         raise HTTPException(status_code=503, detail="AI briefings aren't set up on the server yet")
     except deepseek.LLMError:
         raise HTTPException(status_code=502, detail="Couldn't write the briefing right now. Try again in a minute.")
+
+
+# --- Chat -------------------------------------------------------------------
+
+async def _own_chat(db: AsyncSession, user: User, chat_id: int) -> AssistantChat:
+    chat = await db.get(AssistantChat, chat_id)
+    if chat is None or chat.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    return chat
+
+
+async def _chat_out(db: AsyncSession, chat: AssistantChat) -> ChatOut:
+    return ChatOut(id=chat.id, title=chat.title, updated_at=chat.updated_at, messages=await agent.chat_view(db, chat))
+
+
+async def _say(db: AsyncSession, user: User, chat: AssistantChat, text: str) -> ChatOut:
+    try:
+        await agent.respond(db, user, chat, text.strip())
+    except deepseek.LLMNotConfigured:
+        raise HTTPException(status_code=503, detail="The AI isn't set up on the server yet")
+    return await _chat_out(db, chat)
+
+
+@router.get("/chats", response_model=List[ChatSummaryOut])
+async def list_chats(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return (await db.execute(
+        select(AssistantChat).where(AssistantChat.user_id == user.id)
+        .order_by(AssistantChat.updated_at.desc()).limit(50)
+    )).scalars().all()
+
+
+@router.post("/chats", response_model=ChatOut)
+async def start_chat(body: ChatMessageIn, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    if not deepseek.llm_configured():
+        raise HTTPException(status_code=503, detail="The AI isn't set up on the server yet")
+    title = " ".join(body.content.split())
+    chat = AssistantChat(user_id=user.id, title=(title[:57] + "…") if len(title) > 60 else title)
+    db.add(chat)
+    await db.flush()
+    return await _say(db, user, chat, body.content)
+
+
+@router.get("/chats/{chat_id}", response_model=ChatOut)
+async def get_chat(chat_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await _chat_out(db, await _own_chat(db, user, chat_id))
+
+
+@router.post("/chats/{chat_id}/messages", response_model=ChatOut)
+async def send_message(
+    chat_id: int, body: ChatMessageIn, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    return await _say(db, user, await _own_chat(db, user, chat_id), body.content)
+
+
+@router.delete("/chats/{chat_id}", status_code=204)
+async def delete_chat(chat_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    chat = await _own_chat(db, user, chat_id)
+    await db.execute(sa_delete(AssistantChatMessage).where(AssistantChatMessage.chat_id == chat.id))
+    await db.delete(chat)

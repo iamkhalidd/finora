@@ -1,7 +1,7 @@
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
 import { toLocalISO } from "@/lib/format";
 import { estimatePnl, normalizePair } from "@/lib/trading";
-import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, Budget, ConnectedAccount, ImportedTransaction, Trade, Transaction } from "@/lib/types";
+import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, Budget, Chat, ChatItem, ConnectedAccount, ImportedTransaction, Trade, Transaction } from "@/lib/types";
 import { DEMO_DATA } from "./mode";
 import { seedDemo, type DemoState, type StoredImport } from "./seed";
 
@@ -354,18 +354,28 @@ function route(method: string, path: string, params: Record<string, string>, bod
         email.done = true;
         return email;
       }
-      const who = email.from_name || email.from_addr || "them";
-      const extra = typeof body.instructions === "string" && body.instructions.trim() ? `\n\n${body.instructions.trim()}` : "";
-      const draft: AssistantAction = {
-        id: newId(), kind: "email.send", summary: `Reply to ${who}: ${email.subject ?? "(no subject)"}`, status: "proposed",
-        requires_approval: true, result: null, error: null, source: "assistant", created_at: now, decided_at: null, executed_at: null,
-        payload: {
-          email_id: email.id, to: email.from_addr, subject: email.subject,
-          body: `Hi ${who.split(" ")[0]},\n\nThanks for your email. ${extra ? extra.trim() : "I'll get back to you on this shortly."}\n\nBest,\nAda`,
-        },
-      };
-      a.actions.push(draft);
-      return draft;
+      return demoDraft(a, email, typeof body.instructions === "string" ? body.instructions : "", newId);
+    }
+    if (seg[1] === "chats") {
+      const chats = (a.chats ??= []);
+      if (!seg[2]) {
+        if (method === "get") return [...chats].sort((x, y) => y.updated_at.localeCompare(x.updated_at)).map(({ id, title, updated_at }) => ({ id, title, updated_at }));
+        const content = String(body.content ?? "").trim();
+        const chat: Chat = { id: newId(), title: content.length > 60 ? content.slice(0, 57) + "…" : content, updated_at: now, messages: [] };
+        chats.push(chat);
+        demoChatTurn(s, a, chat, content, newId);
+        return chat;
+      }
+      const chat = chats.find((c) => c.id === Number(seg[2]));
+      if (!chat) throw notFound("Chat");
+      if (method === "delete") {
+        a.chats = chats.filter((c) => c !== chat);
+        return null;
+      }
+      if (method === "post") demoChatTurn(s, a, chat, String(body.content ?? "").trim(), newId);
+      // Cards show the action's current state
+      chat.messages = chat.messages.map((m) => (m.action ? { ...m, action: a.actions.find((x) => x.id === m.action!.id) ?? m.action } : m));
+      return chat;
     }
     if (seg[1] === "follow-ups") {
       return [{
@@ -436,6 +446,69 @@ function route(method: string, path: string, params: Record<string, string>, bod
   }
 
   throw new HttpError(404, "Not found");
+}
+
+type DemoAssistant = NonNullable<DemoState["assistant"]>;
+
+function demoDraft(a: DemoAssistant, email: AssistantEmail, instructions: string, newId: () => number): AssistantAction {
+  const who = email.from_name || email.from_addr || "them";
+  const draft: AssistantAction = {
+    id: newId(), kind: "email.send", summary: `Reply to ${who}: ${email.subject ?? "(no subject)"}`, status: "proposed",
+    requires_approval: true, result: null, error: null, source: "assistant", created_at: new Date().toISOString(),
+    decided_at: null, executed_at: null,
+    payload: {
+      email_id: email.id, to: email.from_addr, subject: email.subject,
+      body: `Hi ${who.split(" ")[0]},\n\nThanks for your email. ${instructions.trim() || "I'll get back to you on this shortly."}\n\nBest,\nAda`,
+    },
+  };
+  a.actions.push(draft);
+  return draft;
+}
+
+const naira = (n: number) => "₦" + Math.round(n).toLocaleString("en-NG");
+
+/** The demo has no AI: it answers a few kinds of question from the sample data. */
+function demoChatTurn(s: DemoState, a: DemoAssistant, chat: Chat, content: string, newId: () => number) {
+  const now = new Date().toISOString();
+  const add = (item: Omit<ChatItem, "id" | "created_at" | "is_error">) =>
+    chat.messages.push({ id: newId(), created_at: now, is_error: false, ...item });
+  add({ role: "user", content, action: null });
+  chat.updated_at = now;
+
+  const q = content.toLowerCase();
+  const open = (a.emails ?? []).filter((e) => !e.done && e.needs_reply);
+  const month = toLocalISO(new Date()).slice(0, 7);
+  const target = open.find((e) => (e.from_name ?? "").toLowerCase().split(" ").some((w) => w.length > 2 && q.includes(w)));
+
+  if (target && /\b(reply|tell|answer|respond|say)\b/.test(q)) {
+    const action = demoDraft(a, target, "", newId);
+    add({ role: "action", content: "", action });
+    add({ role: "assistant", content: `I've drafted a reply to ${target.from_name}. Check it, change anything you like, and press Send.`, action: null });
+  } else if (/budget/.test(q)) {
+    const spent = spentByCategory(s, month);
+    const lines = s.budgets.map((b) => {
+      const used = spent[b.category] ?? 0;
+      return `- ${b.category}: ${naira(used)} of ${naira(b.limit)}${used > b.limit ? " (over)" : ""}`;
+    });
+    const over = s.budgets.filter((b) => (spent[b.category] ?? 0) > b.limit).length;
+    add({ role: "assistant", content: `${over ? `You're over on ${over} budget${over > 1 ? "s" : ""}.` : "You're within all your budgets."}\n${lines.join("\n")}`, action: null });
+  } else if (/spen|money|cost|expens/.test(q)) {
+    const sum = summary(s, month);
+    const top = sum.categories.slice(0, 3).map((c) => `- ${c.name}: ${naira(c.value)}`).join("\n");
+    add({ role: "assistant", content: `You've spent ${naira(sum.total_expenses)} this month against ${naira(sum.total_income)} income. Biggest categories:\n${top}`, action: null });
+  } else if (/answered|waiting|follow/.test(q)) {
+    add({ role: "assistant", content: "BrightLabs (accounts@brightlabs.ng) hasn't answered your email about invoice #204 for 4 days.", action: null });
+  } else if (/reply|need|inbox|email/.test(q)) {
+    add({
+      role: "assistant",
+      content: open.length
+        ? `${open.length} email${open.length > 1 ? "s" : ""} need${open.length > 1 ? "" : "s"} your reply:\n${open.map((e) => `- ${e.from_name}: ${e.summary}`).join("\n")}\nSay "reply to ${open[0].from_name?.split(" ")[0]}" and I'll draft one.`
+        : "Nothing needs your reply right now.",
+      action: null,
+    });
+  } else {
+    add({ role: "assistant", content: "In the demo I can show what needs a reply, draft a reply (try \"reply to Tolu\"), and look at your spending and budgets. Sign up to ask anything about your own email and money.", action: null });
+  }
 }
 
 function seedMailbox(newId: () => number): { accounts: ConnectedAccount[]; emails: AssistantEmail[]; briefing: Briefing } {

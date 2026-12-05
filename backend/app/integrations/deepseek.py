@@ -55,6 +55,33 @@ async def chat(messages: list[dict], *, model: str, json_mode: bool = False, max
     return res.json()["choices"][0]["message"]["content"] or ""
 
 
+async def complete(messages: list[dict], tools: list[dict], *, model: str, max_tokens: int = 1200,
+                   temperature: float = 0.3) -> dict:
+    """One step of a tool-using conversation. Returns the assistant message:
+    {"content": str, "tool_calls": [{"id", "function": {"name", "arguments"}}] or None}."""
+    if not llm_configured():
+        raise LLMNotConfigured("DeepSeek is not set up")
+    body: dict = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "thinking": {"type": "disabled"},
+    }
+    if tools:
+        body["tools"] = tools
+    async with httpx.AsyncClient(timeout=120) as client:
+        res = await client.post(
+            f"{settings.DEEPSEEK_BASE_URL.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}"},
+            json=body,
+        )
+    if res.status_code != 200:
+        raise LLMError(f"DeepSeek error {res.status_code}: {res.text[:200]}")
+    msg = res.json()["choices"][0]["message"]
+    return {"content": msg.get("content") or "", "tool_calls": msg.get("tool_calls") or None}
+
+
 def _email_block(e: dict, limit: int = 3000) -> str:
     return (
         "<email>\n"

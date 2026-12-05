@@ -7,7 +7,7 @@ import { Field } from "@/components/ui/Controls";
 import { ErrorState, FormError } from "@/components/ui/States";
 import { useAssistantMutations, useAssistantSettings, useAssistantStatus } from "@/hooks/useAssistant";
 import { errorMessage } from "@/lib/format";
-import { ago } from "../time";
+import { ago } from "@/components/assistant/time";
 
 function StatusDot({ ok, label, detail }: { ok: boolean; label: string; detail: string }) {
   return (

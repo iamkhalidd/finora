@@ -1,7 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import type {
-  AssistantAction, AssistantEmail, AssistantSettings, AssistantStatus, Briefing, ConnectedAccount, FollowUp,
+  AssistantAction, AssistantEmail, AssistantSettings, AssistantStatus, Briefing, Chat, ChatSummary, ConnectedAccount,
+  FollowUp,
 } from "@/lib/types";
 
 export function useAssistantSettings() {
@@ -56,6 +57,50 @@ export function useBriefing() {
   });
 }
 
+// The assistant may look things up and write a draft before it answers
+const AI_TIMEOUT = 120000;
+
+export function useChats() {
+  return useQuery({
+    queryKey: ["assistant", "chats"],
+    queryFn: async () => (await api.get<ChatSummary[]>("/assistant/chats")).data,
+  });
+}
+
+export function useChat(id: number | null) {
+  return useQuery({
+    queryKey: ["assistant", "chat", id],
+    queryFn: async () => (await api.get<Chat>(`/assistant/chats/${id}`)).data,
+    enabled: id !== null,
+  });
+}
+
+export function useChatMutations() {
+  const queryClient = useQueryClient();
+  const saved = (chat: Chat) => {
+    queryClient.setQueryData(["assistant", "chat", chat.id], chat);
+    queryClient.invalidateQueries({ queryKey: ["assistant", "chats"] });
+    queryClient.invalidateQueries({ queryKey: ["assistant", "actions"] });
+  };
+  const start = useMutation({
+    mutationFn: async (content: string) => (await api.post<Chat>("/assistant/chats", { content }, { timeout: AI_TIMEOUT })).data,
+    onSuccess: saved,
+  });
+  const send = useMutation({
+    mutationFn: async ({ id, content }: { id: number; content: string }) =>
+      (await api.post<Chat>(`/assistant/chats/${id}/messages`, { content }, { timeout: AI_TIMEOUT })).data,
+    onSuccess: saved,
+  });
+  const remove = useMutation({
+    mutationFn: async (id: number) => (await api.delete(`/assistant/chats/${id}`)).data,
+    onSuccess: (_d, id) => {
+      queryClient.removeQueries({ queryKey: ["assistant", "chat", id] });
+      queryClient.invalidateQueries({ queryKey: ["assistant", "chats"] });
+    },
+  });
+  return { start, send, remove };
+}
+
 export function useAssistantMutations() {
   const queryClient = useQueryClient();
   const refresh = (...keys: string[]) => keys.forEach((k) => queryClient.invalidateQueries({ queryKey: ["assistant", k] }));
@@ -66,11 +111,11 @@ export function useAssistantMutations() {
   });
   const approve = useMutation({
     mutationFn: async (id: number) => (await api.post<AssistantAction>(`/assistant/actions/${id}/approve`)).data,
-    onSuccess: () => refresh("actions", "inbox", "follow-ups"),
+    onSuccess: () => refresh("actions", "inbox", "follow-ups", "chat"),
   });
   const reject = useMutation({
     mutationFn: async (id: number) => (await api.post<AssistantAction>(`/assistant/actions/${id}/reject`)).data,
-    onSuccess: () => refresh("actions"),
+    onSuccess: () => refresh("actions", "chat"),
   });
   const editDraft = useMutation({
     mutationFn: async ({ id, body }: { id: number; body: string }) =>
@@ -79,7 +124,7 @@ export function useAssistantMutations() {
   });
   const draft = useMutation({
     mutationFn: async ({ id, instructions }: { id: number; instructions?: string }) =>
-      (await api.post<AssistantAction>(`/assistant/inbox/${id}/draft`, { instructions: instructions || null })).data,
+      (await api.post<AssistantAction>(`/assistant/inbox/${id}/draft`, { instructions: instructions || null }, { timeout: AI_TIMEOUT })).data,
     onSuccess: () => refresh("actions"),
   });
   const markDone = useMutation({
@@ -100,7 +145,7 @@ export function useAssistantMutations() {
     onSuccess: () => refresh("accounts", "inbox", "follow-ups", "actions"),
   });
   const makeBriefing = useMutation({
-    mutationFn: async () => (await api.post<Briefing>("/assistant/briefing")).data,
+    mutationFn: async () => (await api.post<Briefing>("/assistant/briefing", {}, { timeout: AI_TIMEOUT })).data,
     onSuccess: (data) => {
       queryClient.setQueryData(["assistant", "briefing"], data);
       refresh("actions");

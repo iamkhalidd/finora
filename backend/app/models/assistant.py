@@ -98,3 +98,32 @@ class AssistantAction(Base):
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
     decided_at = Column(DateTime, nullable=True)
     executed_at = Column(DateTime, nullable=True)
+
+
+class AssistantChat(Base):
+    """A conversation with the assistant."""
+    __tablename__ = "assistant_chats"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    title = Column(String(120), nullable=False, default="New chat")
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
+class AssistantChatMessage(Base):
+    """One message in a chat, stored in the model's own format so the history can be replayed.
+    role: user | assistant | tool. Assistant messages may carry tool_calls; tool messages
+    carry the tool's result (content) and, when the tool proposed an action, its id."""
+    __tablename__ = "assistant_chat_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    chat_id = Column(Integer, ForeignKey("assistant_chats.id", ondelete="CASCADE"), index=True, nullable=False)
+    role = Column(String(16), nullable=False)
+    content = Column(Text, nullable=False, default="")
+    tool_calls = Column(JSON, nullable=True)
+    tool_call_id = Column(String(64), nullable=True)
+    tool_name = Column(String(48), nullable=True)
+    action_id = Column(Integer, ForeignKey("assistant_actions.id", ondelete="SET NULL"), nullable=True)
+    is_error = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

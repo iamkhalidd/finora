@@ -167,3 +167,32 @@ class SyncResult(BaseModel):
     new: int = 0
     triaged: int = 0
     error: Optional[str] = None
+
+
+class ChatSummaryOut(BaseModel):
+    id: int
+    title: str
+    updated_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ChatItemOut(BaseModel):
+    id: int
+    role: str  # user | assistant | action
+    content: str
+    is_error: bool
+    action: Optional[AssistantActionOut]
+    created_at: datetime
+
+
+class ChatOut(BaseModel):
+    id: int
+    title: str
+    updated_at: datetime
+    messages: List[ChatItemOut]
+
+
+class ChatMessageIn(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)

@@ -185,3 +185,22 @@ export interface Briefing {
   content: string;
   created_at: string;
 }
+
+export interface ChatSummary {
+  id: number;
+  title: string;
+  updated_at: string;
+}
+
+export interface ChatItem {
+  id: number;
+  role: "user" | "assistant" | "action";
+  content: string;
+  is_error: boolean;
+  action: AssistantAction | null;
+  created_at: string;
+}
+
+export interface Chat extends ChatSummary {
+  messages: ChatItem[];
+}
