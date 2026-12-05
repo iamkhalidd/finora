@@ -19,6 +19,11 @@ const SUGGESTIONS = [
   "Who hasn't answered my emails?",
 ];
 
+/** The model sometimes marks names with **bold**: show it as bold rather than asterisks. */
+function withBold(text: string) {
+  return text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part));
+}
+
 function Bubble({ item }: { item: ChatItem }) {
   if (item.role === "action" && item.action) {
     return (
@@ -35,7 +40,7 @@ function Bubble({ item }: { item: ChatItem }) {
           mine ? "bg-primary text-on-primary rounded-br-md" : item.is_error ? "bg-surface text-expense rounded-bl-md" : "bg-surface rounded-bl-md"
         }`}
       >
-        {item.content}
+        {mine ? item.content : withBold(item.content)}
       </p>
     </div>
   );
