@@ -1,0 +1,247 @@
+import base64
+from datetime import datetime, timedelta
+from urllib.parse import parse_qs, urlparse
+import pytest
+from cryptography.fernet import Fernet
+from sqlalchemy import select
+from app.core import mail
+from app.core.config import settings
+from app.db.session import async_session_maker
+from app.integrations import deepseek, google
+from app.models.assistant import AssistantSettings, ConnectedAccount, EmailMessage
+from app.models.user import User
+
+
+def b64(s: str) -> str:
+    return base64.urlsafe_b64encode(s.encode()).decode().rstrip("=")
+
+
+def gmail_raw(gid, thread, sender, subject, body, *, labels=("INBOX",), to="ada@example.com", minutes_ago=30, msgid=None):
+    return {
+        "id": gid, "threadId": thread, "labelIds": list(labels), "snippet": body[:60],
+        "internalDate": str(int((datetime.utcnow() - timedelta(minutes=minutes_ago)).timestamp() * 1000)),
+        "payload": {
+            "mimeType": "multipart/alternative",
+            "headers": [
+                {"name": "From", "value": sender}, {"name": "To", "value": to},
+                {"name": "Subject", "value": subject}, {"name": "Message-ID", "value": msgid or f"<{gid}@mail>"},
+            ],
+            "parts": [{"mimeType": "text/plain", "body": {"data": b64(body)}}],
+        },
+    }
+
+
+@pytest.fixture
+def configured(monkeypatch):
+    monkeypatch.setattr(settings, "TOKEN_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "cid.apps.googleusercontent.com")
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_SECRET", "test-secret")
+    monkeypatch.setattr(settings, "DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "REDIS_URL", "")
+    monkeypatch.setattr(settings, "CORS_ORIGINS", "https://app.example")
+
+
+async def _connect(client, monkeypatch, email="ada@gmail.com") -> int:
+    async def fake_exchange(code):
+        assert code == "the-code"
+        return {"access_token": "at", "refresh_token": "rt", "expires_in": 3600, "email": email,
+                "scope": " ".join(google.SCOPES)}
+    monkeypatch.setattr(google, "exchange_code", fake_exchange)
+    res = await client.get("/api/v1/assistant/google/connect")
+    state = parse_qs(urlparse(res.json()["url"]).query)["state"][0]
+    res = await client.get("/api/v1/assistant/google/callback", params={"code": "the-code", "state": state})
+    assert res.status_code == 303
+    assert res.headers["location"] == "https://app.example/assistant?gmail=connected"
+    async with async_session_maker() as db:
+        return (await db.execute(select(ConnectedAccount.id))).scalar_one()
+
+
+def test_parse_message_strips_quotes_and_html():
+    raw = gmail_raw("m1", "t1", "Tolu Adeyemi <Tolu@Example.com>", "Refund",
+                    "Hi Ada,\nDid you get it?\n\nOn Mon, 1 Dec 2026 Ada wrote:\n> old text")
+    parsed = google.parse_message(raw)
+    assert parsed["from_addr"] == "tolu@example.com"
+    assert parsed["from_name"] == "Tolu Adeyemi"
+    assert parsed["body_excerpt"] == "Hi Ada,\nDid you get it?"
+    assert parsed["message_id_header"] == "<m1@mail>"
+    assert not parsed["is_sent"]
+
+    raw["payload"]["parts"] = [{"mimeType": "text/html", "body": {"data": b64("<p>Hello <b>there</b></p><script>x()</script>")}}]
+    assert google.parse_message(raw)["body_excerpt"] == "Hello there"
+
+
+def test_exclusion_rules():
+    prefs = AssistantSettings(excluded_senders=["doctor@clinic.com", "mybank.com"], excluded_labels=["Label_9"])
+    assert mail.is_excluded({"from_addr": "doctor@clinic.com", "labels": []}, prefs)
+    assert mail.is_excluded({"from_addr": "alerts@mybank.com", "labels": []}, prefs)
+    assert mail.is_excluded({"from_addr": "x@mail.mybank.com", "labels": []}, prefs)
+    assert mail.is_excluded({"from_addr": "x@other.com", "labels": ["LABEL_9"]}, prefs)
+    assert not mail.is_excluded({"from_addr": "x@notmybank.com", "labels": []}, prefs)
+
+
+def test_state_is_signed():
+    state = google.make_state(7)
+    assert google.read_state(state) == 7
+    assert google.read_state(state[:-2] + "xx") is None
+    assert google.read_state("") is None
+
+
+async def test_connect_needs_server_setup(auth_client, monkeypatch):
+    monkeypatch.setattr(settings, "GOOGLE_CLIENT_ID", "")
+    res = await auth_client.get("/api/v1/assistant/google/connect")
+    assert res.status_code == 503
+
+
+async def test_callback_rejects_bad_state(client, configured):
+    res = await client.get("/api/v1/assistant/google/callback", params={"code": "x", "state": "forged"})
+    assert res.status_code == 303
+    assert res.headers["location"].endswith("gmail=error")
+
+
+async def test_connect_stores_encrypted_tokens(auth_client, configured, monkeypatch):
+    await _connect(auth_client, monkeypatch)
+    async with async_session_maker() as db:
+        account = (await db.execute(select(ConnectedAccount))).scalar_one()
+        assert account.account_email == "ada@gmail.com"
+        assert account.refresh_token_enc and "rt" != account.refresh_token_enc
+        assert await google.access_token(account) == "at"
+    res = await auth_client.get("/api/v1/assistant/accounts")
+    assert "token" not in res.text
+
+
+async def test_sync_triage_draft_and_send(auth_client, configured, monkeypatch):
+    account_id = await _connect(auth_client, monkeypatch)
+    inbox = {
+        "m1": gmail_raw("m1", "t1", "Tolu <tolu@example.com>", "Concert refund", "Did the refund arrive?"),
+        "m2": gmail_raw("m2", "t2", "News <news@paper.com>", "Daily digest", "Top stories"),
+        "m3": gmail_raw("m3", "t3", "Doc <doctor@clinic.com>", "Results", "Private"),
+        "s1": gmail_raw("s1", "t4", "Ada <ada@gmail.com>", "Invoice", "Please pay", labels=("SENT",),
+                        to="client@biz.com", minutes_ago=60 * 24 * 3),
+    }
+
+    async def fake_list(account, query, limit):
+        return list(inbox)
+
+    async def fake_get(account, gid):
+        return inbox[gid]
+
+    async def fake_triage(email, user_name):
+        urgent = "refund" in (email["subject"] or "").lower()
+        return {"category": "needs_reply" if urgent else "newsletter", "priority": "high" if urgent else "low",
+                "needs_reply": urgent, "summary": f"About {email['subject']}"}
+
+    monkeypatch.setattr(google, "list_message_ids", fake_list)
+    monkeypatch.setattr(google, "get_message", fake_get)
+    monkeypatch.setattr(deepseek, "triage", fake_triage)
+    await auth_client.put("/api/v1/assistant/settings", json={"excluded_senders": ["clinic.com"]})
+
+    res = await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")
+    assert res.json() == {"queued": False, "new": 3, "triaged": 2, "error": None}
+    # A second sync finds nothing new
+    assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["new"] == 0
+
+    needs = (await auth_client.get("/api/v1/assistant/inbox")).json()
+    assert [e["subject"] for e in needs] == ["Concert refund"]
+    every = (await auth_client.get("/api/v1/assistant/inbox", params={"view": "all"})).json()
+    assert {e["subject"] for e in every} == {"Concert refund", "Daily digest"}  # clinic excluded, sent hidden
+
+    follow = (await auth_client.get("/api/v1/assistant/follow-ups")).json()
+    assert [(f["to"], f["subject"], f["days"]) for f in follow] == [("client@biz.com", "Invoice", 3)]
+
+    async def fake_draft(email, thread, user_name, instructions):
+        assert instructions == "say yes"
+        return "Yes, it arrived. Thanks!\nAda"
+    monkeypatch.setattr(deepseek, "draft_reply", fake_draft)
+    email_id = needs[0]["id"]
+    action = (await auth_client.post(f"/api/v1/assistant/inbox/{email_id}/draft", json={"instructions": "say yes"})).json()
+    assert action["status"] == "proposed" and action["kind"] == "email.send"
+    assert action["payload"]["to"] == "tolu@example.com"
+
+    res = await auth_client.patch(f"/api/v1/assistant/actions/{action['id']}", json={"body": "Got it, thank you!"})
+    assert res.json()["payload"]["body"] == "Got it, thank you!"
+
+    sent = {}
+
+    async def fake_send(account, raw, thread_id):
+        sent["raw"] = base64.urlsafe_b64decode(raw).decode()
+        sent["thread"] = thread_id
+        return {"id": "new-msg"}
+    monkeypatch.setattr(google, "send_message", fake_send)
+    res = await auth_client.post(f"/api/v1/assistant/actions/{action['id']}/approve")
+    assert res.json()["status"] == "executed", res.json()
+    assert sent["thread"] == "t1"
+    assert "To: tolu@example.com" in sent["raw"]
+    assert "Subject: Re: Concert refund" in sent["raw"]
+    assert "In-Reply-To: <m1@mail>" in sent["raw"]
+    assert "Got it, thank you!" in sent["raw"]
+    assert (await auth_client.get("/api/v1/assistant/inbox")).json() == []  # handled
+    # Sent mail can't be edited any more
+    assert (await auth_client.patch(f"/api/v1/assistant/actions/{action['id']}", json={"body": "x"})).status_code == 400
+
+
+async def test_send_refuses_recipients_outside_thread(auth_client, configured, monkeypatch):
+    account_id = await _connect(auth_client, monkeypatch)
+    async with async_session_maker() as db:
+        user_id = (await db.execute(select(User.id))).scalar_one()
+        db.add(EmailMessage(user_id=user_id, account_id=account_id, gmail_id="m1", thread_id="t1",
+                            from_addr="tolu@example.com", to_addrs=["ada@gmail.com"], labels=[],
+                            received_at=datetime.utcnow(), needs_reply=True))
+        await db.commit()
+        email_id = (await db.execute(select(EmailMessage.id))).scalar_one()
+
+    async def fake_draft(*a):
+        return "Sure"
+    monkeypatch.setattr(deepseek, "draft_reply", fake_draft)
+    action = (await auth_client.post(f"/api/v1/assistant/inbox/{email_id}/draft", json={})).json()
+
+    # Simulate a tampered payload (e.g. a prompt-injected address)
+    from app.models.assistant import AssistantAction
+    async with async_session_maker() as db:
+        row = await db.get(AssistantAction, action["id"])
+        row.payload = {**row.payload, "to": "attacker@evil.com"}
+        await db.commit()
+
+    async def must_not_send(*a):
+        raise AssertionError("sent to a stranger")
+    monkeypatch.setattr(google, "send_message", must_not_send)
+    res = (await auth_client.post(f"/api/v1/assistant/actions/{action['id']}/approve")).json()
+    assert res["status"] == "failed"
+    assert "not part of this email thread" in res["error"]
+
+
+async def test_draft_without_ai(auth_client, configured, monkeypatch):
+    monkeypatch.setattr(settings, "DEEPSEEK_API_KEY", "")
+    account_id = await _connect(auth_client, monkeypatch)
+    async with async_session_maker() as db:
+        user_id = (await db.execute(select(User.id))).scalar_one()
+        db.add(EmailMessage(user_id=user_id, account_id=account_id, gmail_id="m1", thread_id="t1",
+                            from_addr="a@b.com", to_addrs=[], labels=[], received_at=datetime.utcnow()))
+        await db.commit()
+        email_id = (await db.execute(select(EmailMessage.id))).scalar_one()
+    res = await auth_client.post(f"/api/v1/assistant/inbox/{email_id}/draft", json={})
+    assert res.status_code == 503
+
+
+async def test_briefing_now_and_due(auth_client, configured, monkeypatch):
+    async def fake_briefing(name, date, emails, follow_ups):
+        return f"Good morning {name}: {len(emails)} emails."
+    monkeypatch.setattr(deepseek, "briefing", fake_briefing)
+    assert (await auth_client.get("/api/v1/assistant/briefing")).json() is None
+    res = await auth_client.post("/api/v1/assistant/briefing")
+    assert res.json()["content"] == "Good morning Ada: 0 emails."
+    assert (await auth_client.get("/api/v1/assistant/briefing")).json()["id"] == res.json()["id"]
+    actions = (await auth_client.get("/api/v1/assistant/actions")).json()
+    assert actions[0]["summary"].startswith("Briefing:")
+
+    async with async_session_maker() as db:
+        prefs = (await db.execute(select(AssistantSettings))).scalar_one()
+        now = mail.local_now(prefs)
+        # Already has today's briefing
+        prefs.briefing_time = (now - timedelta(minutes=10)).strftime("%H:%M")
+        if (now - timedelta(minutes=10)).date() == now.date():
+            assert not await mail.briefing_due(db, prefs)
+        # Not yet time
+        later = now + timedelta(hours=1)
+        if later.date() == now.date():
+            prefs.briefing_time = later.strftime("%H:%M")
+            assert not await mail.briefing_due(db, prefs)

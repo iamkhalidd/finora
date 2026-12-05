@@ -1,4 +1,4 @@
-import type { AssistantAction, AssistantSettings, Budget, ImportedTransaction, Trade, Transaction, User } from "@/lib/types";
+import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, Budget, ConnectedAccount, ImportedTransaction, Trade, Transaction, User } from "@/lib/types";
 import { toLocalISO } from "@/lib/format";
 
 /** Like the API type, but the store also keeps items the user already handled. */
@@ -11,7 +11,13 @@ export interface DemoState {
   trades: Trade[];
   imports: StoredImport[];
   /** Added after launch, so older saved demos don't have it until first use */
-  assistant?: { settings: AssistantSettings; actions: AssistantAction[] };
+  assistant?: {
+    settings: AssistantSettings;
+    actions: AssistantAction[];
+    accounts?: ConnectedAccount[];
+    emails?: AssistantEmail[];
+    briefing?: Briefing | null;
+  };
   nextId: number;
 }
 

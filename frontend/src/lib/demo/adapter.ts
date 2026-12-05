@@ -1,7 +1,7 @@
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
 import { toLocalISO } from "@/lib/format";
 import { estimatePnl, normalizePair } from "@/lib/trading";
-import type { AssistantAction, AssistantSettings, Budget, ImportedTransaction, Trade, Transaction } from "@/lib/types";
+import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, Budget, ConnectedAccount, ImportedTransaction, Trade, Transaction } from "@/lib/types";
 import { DEMO_DATA } from "./mode";
 import { seedDemo, type DemoState, type StoredImport } from "./seed";
 
@@ -327,8 +327,62 @@ function route(method: string, path: string, params: Record<string, string>, bod
 
   if (seg[0] === "assistant") {
     const a = (s.assistant ??= seedAssistant(newId));
+    // Demo data saved before Gmail support has no mailbox yet
+    if (!a.accounts) Object.assign(a, seedMailbox(newId));
+    const accounts = a.accounts!;
+    const emails = a.emails!;
+    const now = new Date().toISOString();
     if (seg[1] === "status") {
-      return { queue_configured: true, worker_last_seen: new Date().toISOString(), worker_online: true, encryption_configured: true };
+      return {
+        queue_configured: true, worker_last_seen: now, worker_online: true, encryption_configured: true,
+        gmail_configured: true, ai_configured: true,
+      };
+    }
+    if (seg[1] === "google") {
+      throw new HttpError(400, "Connecting Gmail isn't available in the demo. Sign up to connect your own inbox.");
+    }
+    if (seg[1] === "inbox") {
+      if (!seg[2]) {
+        const view = params.view ?? "needs_reply";
+        return emails
+          .filter((e) => view === "all" || (!e.done && (view === "important" ? e.priority === "high" : e.needs_reply)))
+          .sort((x, y) => y.received_at.localeCompare(x.received_at));
+      }
+      const email = emails.find((e) => e.id === Number(seg[2]));
+      if (!email) throw notFound("Email");
+      if (seg[3] === "done") {
+        email.done = true;
+        return email;
+      }
+      const who = email.from_name || email.from_addr || "them";
+      const extra = typeof body.instructions === "string" && body.instructions.trim() ? `\n\n${body.instructions.trim()}` : "";
+      const draft: AssistantAction = {
+        id: newId(), kind: "email.send", summary: `Reply to ${who}: ${email.subject ?? "(no subject)"}`, status: "proposed",
+        requires_approval: true, result: null, error: null, source: "assistant", created_at: now, decided_at: null, executed_at: null,
+        payload: {
+          email_id: email.id, to: email.from_addr, subject: email.subject,
+          body: `Hi ${who.split(" ")[0]},\n\nThanks for your email. ${extra ? extra.trim() : "I'll get back to you on this shortly."}\n\nBest,\nAda`,
+        },
+      };
+      a.actions.push(draft);
+      return draft;
+    }
+    if (seg[1] === "follow-ups") {
+      return [{
+        email_id: -1, thread_id: "demo-t9", subject: "Invoice #204 for the website work", to: "accounts@brightlabs.ng",
+        sent_at: new Date(Date.now() - 4 * 86400000).toISOString(), days: 4,
+      }];
+    }
+    if (seg[1] === "briefing") {
+      if (method === "post") {
+        const open = emails.filter((e) => !e.done && e.needs_reply).length;
+        a.briefing = {
+          id: newId(), local_date: now.slice(0, 10), created_at: now,
+          content: `${open} emails need a reply today${open ? `, starting with ${emails.find((e) => !e.done && e.needs_reply)?.from_name}` : ""}. ` +
+            "Your MTN bill of ₦12,500 is due Thursday. BrightLabs still hasn't answered about invoice #204 (4 days).",
+        };
+      }
+      return a.briefing ?? null;
     }
     if (seg[1] === "settings") {
       if (method === "put") {
@@ -341,7 +395,18 @@ function route(method: string, path: string, params: Record<string, string>, bod
       }
       return a.settings;
     }
-    if (seg[1] === "accounts") return [];
+    if (seg[1] === "accounts") {
+      if (!seg[2]) return accounts;
+      const account = accounts.find((x) => x.id === Number(seg[2]));
+      if (!account) throw notFound("Account");
+      if (method === "delete") {
+        a.accounts = accounts.filter((x) => x !== account);
+        a.emails = emails.filter((e) => e.account_id !== account.id);
+        return null;
+      }
+      account.last_sync_at = now;
+      return { queued: false, new: 0, triaged: 0, error: null };
+    }
     if (seg[1] === "actions") {
       if (!seg[2]) {
         const list = params.status ? a.actions.filter((x) => x.status === params.status) : a.actions;
@@ -349,9 +414,15 @@ function route(method: string, path: string, params: Record<string, string>, bod
       }
       const action = a.actions.find((x) => x.id === Number(seg[2]));
       if (!action) throw notFound("Action");
+      if (method === "patch") {
+        if (action.status !== "proposed" || action.kind !== "email.send") throw new HttpError(400, "Only waiting replies can be edited");
+        action.payload = { ...action.payload, body: String(body.body ?? "").trim() };
+        return action;
+      }
       if (action.status !== "proposed") throw new HttpError(400, "This action was already handled");
-      const now = new Date().toISOString();
       action.decided_at = now;
+      const original = emails.find((e) => e.id === action.payload.email_id);
+      if (original && seg[3] !== "reject") original.done = true;
       if (seg[3] === "reject") {
         action.status = "rejected";
       } else {
@@ -367,6 +438,34 @@ function route(method: string, path: string, params: Record<string, string>, bod
   throw new HttpError(404, "Not found");
 }
 
+function seedMailbox(newId: () => number): { accounts: ConnectedAccount[]; emails: AssistantEmail[]; briefing: Briefing } {
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60000).toISOString();
+  const accountId = newId();
+  const email = (
+    from_name: string, from_addr: string, subject: string, summary: string, minutesAgo: number,
+    priority: AssistantEmail["priority"], needs_reply: boolean, category: string,
+  ): AssistantEmail => ({
+    id: newId(), account_id: accountId, thread_id: `demo-${newId()}`, from_addr, from_name, subject, snippet: summary,
+    received_at: at(minutesAgo), category, priority, needs_reply, summary, done: false,
+  });
+  return {
+    accounts: [{
+      id: accountId, provider: "google", account_email: "ada.demo@gmail.com", scopes: [], status: "active",
+      last_sync_at: at(6), last_error: null, created_at: at(60 * 24 * 3),
+    }],
+    emails: [
+      email("Tolu Adeyemi", "tolu@example.com", "Concert refund", "Asks you to confirm you got the ₦50,000 refund.", 40, "high", true, "needs_reply"),
+      email("Kemi from Landmark Realty", "kemi@landmarkrealty.ng", "Rent review meeting", "Wants to meet Friday or Monday to discuss the new rent.", 180, "high", true, "needs_reply"),
+      email("Chidi Okafor", "chidi@example.com", "Saturday football?", "Asks if you're joining the 5-a-side game on Saturday.", 400, "normal", true, "needs_reply"),
+      email("MTN Nigeria", "billing@mtn.ng", "Your bill is ready", "₦12,500 due on Thursday.", 600, "normal", false, "fyi"),
+    ],
+    briefing: {
+      id: newId(), local_date: at(0).slice(0, 10), created_at: at(300),
+      content: "3 emails need a reply: Tolu wants you to confirm the concert refund, Kemi from Landmark Realty wants to set a rent review meeting, and Chidi asks about Saturday football. Your MTN bill of ₦12,500 is due Thursday.",
+    },
+  };
+}
+
 function seedAssistant(newId: () => number): NonNullable<DemoState["assistant"]> {
   const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60000).toISOString();
   const action = (kind: string, summary: string, status: AssistantAction["status"], minutesAgo: number): AssistantAction => ({
@@ -379,7 +478,10 @@ function seedAssistant(newId: () => number): NonNullable<DemoState["assistant"]>
       excluded_senders: [], excluded_labels: [],
     },
     actions: [
-      action("email.send", "Reply to Tolu Adeyemi: confirm you received the ₦50,000 concert refund", "proposed", 25),
+      {
+        ...action("email.send", "Reply to Tolu Adeyemi: Concert refund", "proposed", 25),
+        payload: { to: "tolu@example.com", subject: "Concert refund", body: "Hi Tolu,\n\nYes, the ₦50,000 refund arrived this morning. Thanks for sorting it out so quickly.\n\nBest,\nAda" },
+      },
       action("calendar.create", "Add “Landlord: rent review” on Friday at 4 pm", "proposed", 90),
       action("note", "Morning briefing: 14 new emails, 3 need a reply, 1 bill due Thursday", "executed", 300),
       action("note", "Filed 9 newsletters under Later", "executed", 310),

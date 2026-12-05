@@ -112,3 +112,58 @@ class AssistantStatus(BaseModel):
     worker_last_seen: Optional[datetime]
     worker_online: bool
     encryption_configured: bool
+    gmail_configured: bool
+    ai_configured: bool
+
+
+class EmailOut(BaseModel):
+    id: int
+    account_id: int
+    thread_id: str
+    from_addr: Optional[str]
+    from_name: Optional[str]
+    subject: Optional[str]
+    snippet: Optional[str]
+    received_at: datetime
+    category: Optional[str]
+    priority: Optional[str]
+    needs_reply: bool
+    summary: Optional[str]
+    done: bool
+
+    class Config:
+        from_attributes = True
+
+
+class FollowUpOut(BaseModel):
+    email_id: int
+    thread_id: str
+    subject: str
+    to: str
+    sent_at: datetime
+    days: int
+
+
+class BriefingOut(BaseModel):
+    id: int
+    local_date: str
+    content: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class DraftRequest(BaseModel):
+    instructions: Optional[str] = Field(default=None, max_length=500)
+
+
+class ActionEdit(BaseModel):
+    body: str = Field(min_length=1, max_length=20000)
+
+
+class SyncResult(BaseModel):
+    queued: bool
+    new: int = 0
+    triaged: int = 0
+    error: Optional[str] = None

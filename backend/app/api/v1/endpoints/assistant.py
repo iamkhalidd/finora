@@ -1,31 +1,28 @@
 from datetime import datetime, timedelta
 from typing import List, Optional
+from urllib.parse import urlencode
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from fastapi.responses import RedirectResponse
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import get_current_user
 from app.core import actions as action_log
+from app.core import mail
+from app.core.config import settings
 from app.core.crypto import encryption_configured
 from app.core.queue import enqueue, redis_configured, worker_heartbeat
 from app.db.session import get_db
-from app.models.assistant import AssistantAction, AssistantSettings, ConnectedAccount
+from app.integrations import deepseek, google
+from app.models.assistant import AssistantAction, AssistantBriefing, ConnectedAccount, EmailMessage
 from app.models.user import User
 from app.schemas.assistant import (
-    AssistantActionOut, AssistantSettingsOut, AssistantSettingsUpdate, AssistantStatus, ConnectedAccountOut,
+    ActionEdit, AssistantActionOut, AssistantSettingsOut, AssistantSettingsUpdate, AssistantStatus,
+    BriefingOut, ConnectedAccountOut, DraftRequest, EmailOut, FollowUpOut, SyncResult,
 )
 
 router = APIRouter()
 
 ACTION_STATUSES = {"proposed", "approved", "rejected", "executed", "failed"}
-
-
-async def _settings_for(db: AsyncSession, user: User) -> AssistantSettings:
-    row = (await db.execute(select(AssistantSettings).where(AssistantSettings.user_id == user.id))).scalar_one_or_none()
-    if row is None:
-        row = AssistantSettings(user_id=user.id, excluded_senders=[], excluded_labels=[])
-        db.add(row)
-        await db.flush()
-    return row
 
 
 async def _own_action(db: AsyncSession, user: User, action_id: int) -> AssistantAction:
@@ -35,16 +32,41 @@ async def _own_action(db: AsyncSession, user: User, action_id: int) -> Assistant
     return action
 
 
+async def _own_account(db: AsyncSession, user: User, account_id: int) -> ConnectedAccount:
+    account = await db.get(ConnectedAccount, account_id)
+    if account is None or account.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return account
+
+
+async def _own_email(db: AsyncSession, user: User, email_id: int) -> EmailMessage:
+    email = await db.get(EmailMessage, email_id)
+    if email is None or email.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Email not found")
+    return email
+
+
+async def _queue_or_none(function: str, *args) -> Optional[str]:
+    if not redis_configured():
+        return None
+    try:
+        return await enqueue(function, *args)
+    except Exception:  # noqa: BLE001 - callers fall back to doing it now
+        return None
+
+
+# --- Settings and status ----------------------------------------------------
+
 @router.get("/settings", response_model=AssistantSettingsOut)
 async def get_settings(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    return await _settings_for(db, user)
+    return await mail.settings_for(db, user.id)
 
 
 @router.put("/settings", response_model=AssistantSettingsOut)
 async def update_settings(
     body: AssistantSettingsUpdate, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
 ):
-    row = await _settings_for(db, user)
+    row = await mail.settings_for(db, user.id)
     for field, value in body.model_dump(exclude_unset=True).items():
         if field in ("enabled", "timezone", "briefing_time") and value is None:
             continue
@@ -67,8 +89,12 @@ async def get_status(user: User = Depends(get_current_user)):
         worker_last_seen=last_seen,
         worker_online=bool(last_seen and datetime.utcnow() - last_seen < timedelta(minutes=3)),
         encryption_configured=encryption_configured(),
+        gmail_configured=google.google_configured(),
+        ai_configured=deepseek.llm_configured(),
     )
 
+
+# --- Action log -------------------------------------------------------------
 
 @router.get("/actions", response_model=List[AssistantActionOut])
 async def list_actions(
@@ -86,6 +112,20 @@ async def list_actions(
     return (await db.execute(query)).scalars().all()
 
 
+@router.patch("/actions/{action_id}", response_model=AssistantActionOut)
+async def edit_action(
+    action_id: int, body: ActionEdit, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    """Change the text of a drafted reply before approving it."""
+    action = await _own_action(db, user, action_id)
+    if action.status != "proposed" or action.kind != "email.send":
+        raise HTTPException(status_code=400, detail="Only waiting replies can be edited")
+    action.payload = {**(action.payload or {}), "body": body.body.strip()}
+    await db.flush()
+    await db.refresh(action)
+    return action
+
+
 async def _decide(db: AsyncSession, user: User, action_id: int, approve: bool) -> AssistantAction:
     action = await _own_action(db, user, action_id)
     try:
@@ -93,15 +133,8 @@ async def _decide(db: AsyncSession, user: User, action_id: int, approve: bool) -
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     await db.flush()
-    if approve:
-        queued = None
-        if redis_configured():
-            try:
-                queued = await enqueue("execute_action", action.id)
-            except Exception:  # noqa: BLE001 - fall back to running it now
-                queued = None
-        if queued is None:
-            await action_log.execute(db, action)
+    if approve and await _queue_or_none("execute_action", action.id) is None:
+        await action_log.execute(db, action)
     await db.refresh(action)
     return action
 
@@ -116,6 +149,8 @@ async def reject_action(action_id: int, db: AsyncSession = Depends(get_db), user
     return await _decide(db, user, action_id, approve=False)
 
 
+# --- Connected accounts -----------------------------------------------------
+
 @router.get("/accounts", response_model=List[ConnectedAccountOut])
 async def list_accounts(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     rows = await db.execute(
@@ -126,11 +161,137 @@ async def list_accounts(db: AsyncSession = Depends(get_db), user: User = Depends
 
 @router.delete("/accounts/{account_id}", status_code=204)
 async def disconnect_account(account_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
-    account = await db.get(ConnectedAccount, account_id)
-    if account is None or account.user_id != user.id:
-        raise HTTPException(status_code=404, detail="Account not found")
+    account = await _own_account(db, user, account_id)
+    label = f"{account.provider} account {account.account_email}"
+    if account.provider == "google":
+        await google.revoke(account)
+    for email in (await db.execute(select(EmailMessage).where(EmailMessage.account_id == account.id))).scalars():
+        await db.delete(email)
     await db.delete(account)
+    await action_log.propose(db, user.id, "note", f"Disconnected {label}", requires_approval=False, source="user")
+
+
+@router.post("/accounts/{account_id}/sync", response_model=SyncResult)
+async def sync_now(account_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    account = await _own_account(db, user, account_id)
+    if await _queue_or_none("sync_account", account.id):
+        return SyncResult(queued=True)
+    result = await mail.sync_account(db, account)
+    return SyncResult(queued=False, **result)
+
+
+@router.get("/google/connect")
+async def google_connect(user: User = Depends(get_current_user)):
+    if not google.google_configured():
+        raise HTTPException(status_code=503, detail="Gmail isn't set up on the server yet")
+    if not encryption_configured():
+        raise HTTPException(status_code=503, detail="Token encryption isn't set up on the server yet")
+    return {"url": google.authorization_url(user.id)}
+
+
+def _back_to_app(**params) -> RedirectResponse:
+    return RedirectResponse(f"{settings.frontend_url}/assistant?{urlencode(params)}", status_code=303)
+
+
+@router.get("/google/callback", include_in_schema=False)
+async def google_callback(
+    code: Optional[str] = None, state: Optional[str] = None, error: Optional[str] = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """Google sends the browser here after the consent screen. The signed state says which user it is."""
+    if error:
+        return _back_to_app(gmail="cancelled" if error == "access_denied" else "error")
+    user_id = google.read_state(state or "")
+    user = await db.get(User, user_id) if user_id else None
+    if not code or user is None:
+        return _back_to_app(gmail="error")
+    try:
+        tokens = await google.exchange_code(code)
+    except google.GoogleError:
+        return _back_to_app(gmail="error")
+    granted = set((tokens.get("scope") or "").split())
+    if "https://www.googleapis.com/auth/gmail.readonly" not in granted:
+        return _back_to_app(gmail="missing_access")
+    account = (await db.execute(select(ConnectedAccount).where(and_(
+        ConnectedAccount.user_id == user.id, ConnectedAccount.provider == "google",
+        ConnectedAccount.account_email == tokens["email"],
+    )))).scalar_one_or_none()
+    if account is None:
+        account = ConnectedAccount(user_id=user.id, provider="google", account_email=tokens["email"], scopes=[])
+        db.add(account)
+    google.store_tokens(account, tokens)
+    account.status, account.last_error = "active", None
+    await db.flush()
     await action_log.propose(
-        db, user.id, "note", f"Disconnected {account.provider} account {account.account_email}",
-        requires_approval=False, source="user",
+        db, user.id, "note", f"Connected Gmail {tokens['email']}", requires_approval=False, source="user",
     )
+    await db.commit()
+    await _queue_or_none("sync_account", account.id)
+    return _back_to_app(gmail="connected")
+
+
+# --- Inbox, drafts, follow-ups, briefing -------------------------------------
+
+@router.get("/inbox", response_model=List[EmailOut])
+async def inbox(
+    view: str = Query(default="needs_reply", pattern="^(needs_reply|important|all)$"),
+    limit: int = Query(default=50, ge=1, le=200),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    conditions = [EmailMessage.user_id == user.id, EmailMessage.is_sent.is_(False)]
+    if view == "needs_reply":
+        conditions += [EmailMessage.needs_reply.is_(True), EmailMessage.done.is_(False)]
+    elif view == "important":
+        conditions += [EmailMessage.priority == "high", EmailMessage.done.is_(False)]
+    query = select(EmailMessage).where(and_(*conditions)).order_by(EmailMessage.received_at.desc()).limit(limit)
+    return (await db.execute(query)).scalars().all()
+
+
+@router.post("/inbox/{email_id}/done", response_model=EmailOut)
+async def mark_done(email_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    email = await _own_email(db, user, email_id)
+    email.done = True
+    await db.flush()
+    return email
+
+
+@router.post("/inbox/{email_id}/draft", response_model=AssistantActionOut)
+async def draft(
+    email_id: int, body: DraftRequest, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    email = await _own_email(db, user, email_id)
+    if email.is_sent:
+        raise HTTPException(status_code=400, detail="That's an email you sent")
+    try:
+        action = await mail.propose_reply(db, user, email, body.instructions)
+    except deepseek.LLMNotConfigured:
+        raise HTTPException(status_code=503, detail="AI drafting isn't set up on the server yet")
+    except deepseek.LLMError:
+        raise HTTPException(status_code=502, detail="Couldn't write a draft right now. Try again in a minute.")
+    await db.refresh(action)
+    return action
+
+
+@router.get("/follow-ups", response_model=List[FollowUpOut])
+async def list_follow_ups(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await mail.follow_ups(db, user.id)
+
+
+@router.get("/briefing", response_model=Optional[BriefingOut])
+async def latest_briefing(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return (await db.execute(
+        select(AssistantBriefing).where(AssistantBriefing.user_id == user.id)
+        .order_by(AssistantBriefing.created_at.desc()).limit(1)
+    )).scalar_one_or_none()
+
+
+@router.post("/briefing", response_model=BriefingOut)
+async def briefing_now(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    prefs = await mail.settings_for(db, user.id)
+    try:
+        return await mail.make_briefing(db, user, prefs)
+    except deepseek.LLMNotConfigured:
+        raise HTTPException(status_code=503, detail="AI briefings aren't set up on the server yet")
+    except deepseek.LLMError:
+        raise HTTPException(status_code=502, detail="Couldn't write the briefing right now. Try again in a minute.")

@@ -14,7 +14,7 @@ const ICON_NAMES = [
   "badge", "bolt", "candlestick_chart", "category", "celebration", "check", "check_circle",
   "chevron_left", "chevron_right", "close", "cloud_off", "content_copy", "content_paste",
   "contrast", "currency_exchange", "delete", "directions_car", "done_all", "edit", "error",
-  "family_restroom", "flight", "home", "inbox", "insights", "live_tv", "local_gas_station", "lock",
+  "family_restroom", "flight", "home", "hourglass_top", "inbox", "link_off", "reply", "settings", "sync", "wb_sunny", "insights", "live_tv", "local_gas_station", "lock",
   "logout", "mail", "mark_email_read", "medical_services", "more_horiz", "north_east",
   "open_in_new", "payments", "person", "pie_chart", "receipt_long", "redeem", "refresh", "remove",
   "restaurant", "savings", "schedule", "school", "search", "search_off", "shopping_bag",

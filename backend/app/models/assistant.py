@@ -23,6 +23,47 @@ class ConnectedAccount(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class EmailMessage(Base):
+    """A synced email with the assistant's triage. Only a trimmed plain-text excerpt is kept."""
+    __tablename__ = "assistant_emails"
+    __table_args__ = (UniqueConstraint("account_id", "gmail_id", name="uq_assistant_email"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    account_id = Column(Integer, ForeignKey("connected_accounts.id", ondelete="CASCADE"), index=True, nullable=False)
+    gmail_id = Column(String(64), nullable=False)
+    thread_id = Column(String(64), index=True, nullable=False)
+    message_id_header = Column(String(500), nullable=True)   # RFC 822 Message-ID, for replies
+    from_addr = Column(String(255), nullable=True)
+    from_name = Column(String(255), nullable=True)
+    reply_to = Column(String(255), nullable=True)
+    to_addrs = Column(JSON, nullable=False, default=list)
+    subject = Column(String(500), nullable=True)
+    snippet = Column(String(500), nullable=True)
+    body_excerpt = Column(Text, nullable=True)
+    labels = Column(JSON, nullable=False, default=list)
+    is_sent = Column(Boolean, nullable=False, default=False)  # written by the user
+    received_at = Column(DateTime, nullable=False, index=True)
+    # Triage, filled in by the model
+    category = Column(String(24), nullable=True)   # needs_reply | fyi | newsletter | receipt | notification | other
+    priority = Column(String(8), nullable=True)    # high | normal | low
+    needs_reply = Column(Boolean, nullable=False, default=False)
+    summary = Column(String(500), nullable=True)
+    triaged_at = Column(DateTime, nullable=True)
+    done = Column(Boolean, nullable=False, default=False)  # user handled or dismissed it
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class AssistantBriefing(Base):
+    __tablename__ = "assistant_briefings"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    local_date = Column(String(10), nullable=False)   # YYYY-MM-DD in the user's time zone
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+
+
 class AssistantSettings(Base):
     __tablename__ = "assistant_settings"
 

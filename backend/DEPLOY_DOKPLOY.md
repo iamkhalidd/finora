@@ -98,6 +98,27 @@ approved actions then run inside the request and nothing runs on a schedule.
 
 To rotate the encryption key, put the new key first: `TOKEN_ENCRYPTION_KEY=<new>,<old>`.
 
+## 6. Assistant: Gmail and DeepSeek
+
+1. **Google Cloud:** a project with the **Gmail API** enabled, an OAuth consent screen
+   (External; in Testing mode only the listed test users can connect), and an OAuth
+   client of type **Web application** whose authorized redirect URI is
+   `https://<api domain>/api/v1/assistant/google/callback`.
+2. **DeepSeek:** an API key from platform.deepseek.com.
+3. Add to **both finora-api and finora-worker** → Environment:
+   ```
+   GOOGLE_CLIENT_ID=<client id>
+   GOOGLE_CLIENT_SECRET=<client secret>
+   DEEPSEEK_API_KEY=<key>
+   PUBLIC_API_URL=https://<api domain>
+   FRONTEND_URL=https://<frontend domain>   # optional, defaults to the first CORS origin
+   ```
+   Optional: `DEEPSEEK_FAST_MODEL`, `DEEPSEEK_SMART_MODEL`, `GOOGLE_REDIRECT_URI`.
+   Redeploy both.
+4. In the app open **Assistant → settings (gear)**: Gmail and AI should show ready. Then on
+   the Assistant page tap **Connect Gmail**, and turn the assistant on so it syncs every
+   15 minutes and writes the morning briefing.
+
 ## Backups
 
 Dokploy → finora-db → **Backups**: add an S3 destination and a daily schedule.

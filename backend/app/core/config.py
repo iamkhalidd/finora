@@ -25,6 +25,31 @@ class Settings(BaseSettings):
     # the first encrypts, all decrypt, so keys can be rotated. Generate one with
     # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     TOKEN_ENCRYPTION_KEY: str = ""
+    # Gmail connection (Google OAuth web client). Unset = "Connect Gmail" is off.
+    GOOGLE_CLIENT_ID: str = ""
+    GOOGLE_CLIENT_SECRET: str = ""
+    # Defaults to <PUBLIC_API_URL>/api/v1/assistant/google/callback
+    GOOGLE_REDIRECT_URI: str = ""
+    # Where this API is reachable from browsers, e.g. https://finora-api.kleelab.com
+    PUBLIC_API_URL: str = "http://localhost:8000"
+    # Where to send the browser back after connecting; defaults to the first CORS origin
+    FRONTEND_URL: str = ""
+    # DeepSeek (OpenAI-compatible). Unset = no summaries, triage or drafts.
+    DEEPSEEK_API_KEY: str = ""
+    DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
+    DEEPSEEK_FAST_MODEL: str = "deepseek-flash"    # triage, summaries, briefing
+    DEEPSEEK_SMART_MODEL: str = "deepseek-v4-pro"  # reply drafts
+
+    @property
+    def google_redirect_uri(self) -> str:
+        return self.GOOGLE_REDIRECT_URI or f"{self.PUBLIC_API_URL.rstrip('/')}{self.API_V1_STR}/assistant/google/callback"
+
+    @property
+    def frontend_url(self) -> str:
+        if self.FRONTEND_URL:
+            return self.FRONTEND_URL.rstrip("/")
+        origins = self.cors_origin_list
+        return origins[0] if origins else "http://localhost:3000"
 
     @property
     def cors_origin_list(self) -> list[str]:

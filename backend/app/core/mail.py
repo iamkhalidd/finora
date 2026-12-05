@@ -1,0 +1,217 @@
+"""The assistant's email work: sync from Gmail, triage, follow-ups, briefings, sending.
+
+Nothing here sends mail on its own. Sending is the "email.send" action, which only runs
+after the user approves it, and only to someone who is already part of that thread.
+"""
+import logging
+from datetime import datetime, timedelta
+from typing import Optional
+from zoneinfo import ZoneInfo
+from sqlalchemy import and_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.core import actions as action_log
+from app.integrations import deepseek, google
+from app.models.assistant import (
+    AssistantAction, AssistantBriefing, AssistantSettings, ConnectedAccount, EmailMessage,
+)
+from app.models.user import User
+
+log = logging.getLogger(__name__)
+
+# Keep two weeks so follow-ups can see whether a sent email got an answer; skip bulk mail.
+SYNC_QUERY = "newer_than:14d -in:spam -in:trash -in:draft -category:promotions -category:social"
+SYNC_LIMIT = 300
+TRIAGE_WINDOW = timedelta(days=3)
+TRIAGE_PER_RUN = 40
+FOLLOW_UP_AFTER = timedelta(days=2)
+
+
+def email_dict(e: EmailMessage) -> dict:
+    return {c: getattr(e, c) for c in (
+        "from_addr", "from_name", "subject", "snippet", "body_excerpt", "received_at",
+        "summary", "priority", "needs_reply",
+    )}
+
+
+def is_excluded(parsed: dict, settings_row: AssistantSettings) -> bool:
+    sender = (parsed.get("from_addr") or "").lower()
+    domain = sender.rpartition("@")[2]
+    for rule in settings_row.excluded_senders or []:
+        rule = rule.lower().lstrip("@")
+        if sender == rule or domain == rule or domain.endswith("." + rule):
+            return True
+    labels = {label.lower() for label in parsed.get("labels", [])}
+    return any(label.lower() in labels for label in settings_row.excluded_labels or [])
+
+
+async def settings_for(db: AsyncSession, user_id: int) -> AssistantSettings:
+    row = (await db.execute(select(AssistantSettings).where(AssistantSettings.user_id == user_id))).scalar_one_or_none()
+    if row is None:
+        row = AssistantSettings(user_id=user_id, excluded_senders=[], excluded_labels=[])
+        db.add(row)
+        await db.flush()
+    return row
+
+
+async def sync_account(db: AsyncSession, account: ConnectedAccount) -> dict:
+    """Fetch new mail for one account and triage it. Errors are recorded on the account."""
+    user = await db.get(User, account.user_id)
+    prefs = await settings_for(db, account.user_id)
+    new = triaged = 0
+    try:
+        ids = await google.list_message_ids(account, SYNC_QUERY, SYNC_LIMIT)
+        known = set((await db.execute(
+            select(EmailMessage.gmail_id).where(EmailMessage.account_id == account.id)
+        )).scalars())
+        for gmail_id in ids:
+            if gmail_id in known:
+                continue
+            parsed = google.parse_message(await google.get_message(account, gmail_id))
+            if not parsed["is_sent"] and is_excluded(parsed, prefs):
+                continue
+            db.add(EmailMessage(user_id=account.user_id, account_id=account.id, **parsed))
+            new += 1
+        await db.flush()
+        triaged = await triage_pending(db, account.user_id, user.name if user else "the user")
+        account.status, account.last_error = "active", None
+    except google.ReconnectNeeded as exc:
+        account.status, account.last_error = "error", str(exc)[:500]
+    except google.GoogleError as exc:
+        account.last_error = str(exc)[:500]
+    account.last_sync_at = datetime.utcnow()
+    await db.flush()
+    return {"new": new, "triaged": triaged, "error": account.last_error}
+
+
+async def triage_pending(db: AsyncSession, user_id: int, user_name: str) -> int:
+    if not deepseek.llm_configured():
+        return 0
+    pending = (await db.execute(
+        select(EmailMessage).where(and_(
+            EmailMessage.user_id == user_id,
+            EmailMessage.is_sent.is_(False),
+            EmailMessage.triaged_at.is_(None),
+            EmailMessage.received_at >= datetime.utcnow() - TRIAGE_WINDOW,
+        )).order_by(EmailMessage.received_at.desc()).limit(TRIAGE_PER_RUN)
+    )).scalars().all()
+    done = 0
+    for e in pending:
+        try:
+            result = await deepseek.triage(email_dict(e), user_name)
+        except deepseek.LLMError as exc:
+            log.warning("triage failed for email %s: %s", e.id, exc)
+            continue
+        e.category, e.priority = result["category"], result["priority"]
+        e.needs_reply, e.summary = result["needs_reply"], result["summary"]
+        e.triaged_at = datetime.utcnow()
+        done += 1
+    await db.flush()
+    return done
+
+
+async def follow_ups(db: AsyncSession, user_id: int) -> list[dict]:
+    """Threads where the user wrote last, a while ago, and nobody has answered."""
+    rows = (await db.execute(
+        select(EmailMessage).where(EmailMessage.user_id == user_id).order_by(EmailMessage.received_at)
+    )).scalars().all()
+    latest: dict[str, EmailMessage] = {}
+    for e in rows:
+        latest[e.thread_id] = e
+    now = datetime.utcnow()
+    out = []
+    for e in latest.values():
+        if e.is_sent and not e.done and now - e.received_at >= FOLLOW_UP_AFTER and e.to_addrs:
+            out.append({
+                "email_id": e.id, "thread_id": e.thread_id, "subject": e.subject or "(no subject)",
+                "to": e.to_addrs[0], "sent_at": e.received_at, "days": (now - e.received_at).days,
+            })
+    return sorted(out, key=lambda f: f["sent_at"])
+
+
+def local_now(prefs: AssistantSettings) -> datetime:
+    return datetime.now(ZoneInfo(prefs.timezone))
+
+
+async def make_briefing(db: AsyncSession, user: User, prefs: AssistantSettings) -> AssistantBriefing:
+    since = datetime.utcnow() - timedelta(days=1)
+    emails = (await db.execute(
+        select(EmailMessage).where(and_(
+            EmailMessage.user_id == user.id, EmailMessage.is_sent.is_(False),
+            EmailMessage.received_at >= since, EmailMessage.done.is_(False),
+        )).order_by(EmailMessage.needs_reply.desc(), EmailMessage.received_at.desc())
+    )).scalars().all()
+    waiting = await follow_ups(db, user.id)
+    local_date = local_now(prefs).date().isoformat()
+    content = await deepseek.briefing(user.name, local_date, [email_dict(e) for e in emails], waiting)
+    row = AssistantBriefing(user_id=user.id, local_date=local_date, content=content)
+    db.add(row)
+    needs = sum(1 for e in emails if e.needs_reply)
+    await action_log.propose(
+        db, user.id, "note", f"Briefing: {len(emails)} new emails, {needs} need a reply, {len(waiting)} waiting on others",
+        requires_approval=False, source="system",
+    )
+    await db.flush()
+    return row
+
+
+async def briefing_due(db: AsyncSession, prefs: AssistantSettings) -> bool:
+    now = local_now(prefs)
+    hour, minute = map(int, prefs.briefing_time.split(":"))
+    start = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if not (start <= now < start + timedelta(hours=3)):
+        return False
+    exists = (await db.execute(select(AssistantBriefing.id).where(and_(
+        AssistantBriefing.user_id == prefs.user_id, AssistantBriefing.local_date == now.date().isoformat(),
+    )))).first()
+    return exists is None
+
+
+async def propose_reply(db: AsyncSession, user: User, email: EmailMessage, instructions: Optional[str]) -> AssistantAction:
+    thread = (await db.execute(
+        select(EmailMessage).where(and_(
+            EmailMessage.account_id == email.account_id, EmailMessage.thread_id == email.thread_id,
+            EmailMessage.id != email.id, EmailMessage.received_at <= email.received_at,
+        )).order_by(EmailMessage.received_at)
+    )).scalars().all()
+    body = await deepseek.draft_reply(email_dict(email), [email_dict(m) for m in thread], user.name, instructions)
+    to = email.reply_to or email.from_addr
+    who = email.from_name or to
+    return await action_log.propose(
+        db, user.id, "email.send", f"Reply to {who}: {email.subject or '(no subject)'}"[:300],
+        payload={
+            "email_id": email.id, "account_id": email.account_id, "thread_id": email.thread_id,
+            "to": to, "subject": email.subject or "", "body": body,
+            "in_reply_to": email.message_id_header,
+        },
+    )
+
+
+async def thread_addresses(db: AsyncSession, account_id: int, thread_id: str) -> set[str]:
+    rows = (await db.execute(select(EmailMessage).where(and_(
+        EmailMessage.account_id == account_id, EmailMessage.thread_id == thread_id,
+    )))).scalars().all()
+    found: set[str] = set()
+    for e in rows:
+        found.update(a for a in (e.from_addr, e.reply_to) if a)
+        found.update(e.to_addrs or [])
+    return found
+
+
+@action_log.executor("email.send")
+async def _send(db: AsyncSession, action: AssistantAction) -> dict:
+    p = action.payload or {}
+    account = await db.get(ConnectedAccount, p["account_id"]) if p.get("account_id") else None
+    if account is None or account.user_id != action.user_id:
+        raise RuntimeError("The email account is no longer connected")
+    to = (p.get("to") or "").strip().lower()
+    if not to or to not in await thread_addresses(db, account.id, p.get("thread_id", "")):
+        raise RuntimeError(f"Refused: {to or 'no recipient'} is not part of this email thread")
+    body = (p.get("body") or "").strip()
+    if not body:
+        raise RuntimeError("The reply is empty")
+    raw = google.build_reply(to, p.get("subject", ""), body, p.get("in_reply_to"), None)
+    sent = await google.send_message(account, raw, p.get("thread_id"))
+    original = await db.get(EmailMessage, p.get("email_id"))
+    if original is not None and original.user_id == action.user_id:
+        original.done = True
+    return {"gmail_id": sent.get("id")}

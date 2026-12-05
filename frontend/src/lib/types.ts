@@ -150,4 +150,38 @@ export interface AssistantStatus {
   worker_last_seen: string | null;
   worker_online: boolean;
   encryption_configured: boolean;
+  gmail_configured: boolean;
+  ai_configured: boolean;
+}
+
+export interface AssistantEmail {
+  id: number;
+  account_id: number;
+  thread_id: string;
+  from_addr: string | null;
+  from_name: string | null;
+  subject: string | null;
+  snippet: string | null;
+  received_at: string;
+  category: string | null;
+  priority: "high" | "normal" | "low" | null;
+  needs_reply: boolean;
+  summary: string | null;
+  done: boolean;
+}
+
+export interface FollowUp {
+  email_id: number;
+  thread_id: string;
+  subject: string;
+  to: string;
+  sent_at: string;
+  days: number;
+}
+
+export interface Briefing {
+  id: number;
+  local_date: string;
+  content: string;
+  created_at: string;
 }
