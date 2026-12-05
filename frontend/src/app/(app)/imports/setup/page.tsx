@@ -52,6 +52,16 @@ export default function ImportSetupPage() {
     <>
       <PageHeader title="Import from email" back />
       <div className="px-4 flex flex-col gap-4 pb-6">
+        <section className="card p-5 flex gap-3 items-start">
+          <Icon name="assistant" size={22} className="text-primary shrink-0 mt-0.5" />
+          <div className="text-sm">
+            <p className="font-bold">Easiest: connect Gmail in the Assistant</p>
+            <p className="text-muted mt-1">
+              Once Gmail is connected, alerts from your bank are read on every sync and land in To review. No forwarding needed.
+            </p>
+            <Link href="/assistant" className="text-primary font-semibold inline-block mt-2">Open the Assistant</Link>
+          </div>
+        </section>
         {isLoading ? (
           <Skeleton className="h-40 rounded-2xl" />
         ) : isError || !data ? (

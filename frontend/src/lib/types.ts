@@ -87,7 +87,7 @@ export interface TradeAnalytics {
 export interface ImportedTransaction {
   id: number;
   status: "pending" | "unreadable";
-  source: "email" | "paste";
+  source: "email" | "paste" | "gmail";
   amount: number | null;
   type: TxType | null;
   description: string | null;

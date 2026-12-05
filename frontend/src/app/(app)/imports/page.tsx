@@ -9,6 +9,7 @@ import TransactionTabs from "@/components/TransactionTabs";
 import BottomSheet from "@/components/ui/BottomSheet";
 import { AmountInput, Field, Segmented } from "@/components/ui/Controls";
 import { EmptyState, ErrorState, FormError, SkeletonRows } from "@/components/ui/States";
+import { useConnectedAccounts } from "@/hooks/useAssistant";
 import { useImportMutations, useImports, useInboundAddress } from "@/hooks/useImports";
 import { categoriesFor } from "@/lib/categories";
 import { errorMessage, naira, shortDate } from "@/lib/format";
@@ -20,6 +21,8 @@ export default function ImportsPage() {
   const router = useRouter();
   const { data: items, isLoading, isError, refetch } = useImports();
   const { data: address } = useInboundAddress();
+  const { data: accounts } = useConnectedAccounts();
+  const gmail = accounts?.find((a) => a.status === "active");
   const { approve, approveSuggested, dismiss, paste } = useImportMutations();
 
   const [sheet, setSheet] = useState<Sheet>(null);
@@ -98,8 +101,14 @@ export default function ImportsPage() {
             <EmptyState
               icon="mark_email_read"
               title="Nothing to review"
-              description={address?.last_received_at ? "New bank alerts you forward will show up here." : "Forward your bank alert emails to Finora and they'll show up here, ready to add."}
-              action={address?.last_received_at ? undefined : { label: "Set up email import", onClick: () => router.push("/imports/setup") }}
+              description={
+                gmail
+                  ? `Bank alerts that arrive in ${gmail.account_email} show up here on their own, ready to add.`
+                  : address?.last_received_at
+                    ? "New bank alerts you forward will show up here."
+                    : "Connect Gmail in the Assistant, or forward your bank alert emails to Finora, and they'll show up here, ready to add."
+              }
+              action={gmail || address?.last_received_at ? undefined : { label: "Set up email import", onClick: () => router.push("/imports/setup") }}
             />
           </div>
         ) : null}
@@ -118,7 +127,7 @@ export default function ImportsPage() {
                 <div className="flex items-start gap-3">
                   <div className="flex-1 min-w-0">
                     <p className="text-xs text-muted font-semibold">
-                      {[item.bank, item.occurred_at && shortDate(item.occurred_at), item.source === "paste" && "Pasted"].filter(Boolean).join(" · ")}
+                      {[item.bank, item.occurred_at && shortDate(item.occurred_at), item.source === "paste" && "Pasted", item.source === "gmail" && "From Gmail"].filter(Boolean).join(" · ")}
                     </p>
                     <p className="text-sm font-bold mt-0.5 break-words">{item.description || item.subject}</p>
                   </div>

@@ -166,6 +166,7 @@ class SyncResult(BaseModel):
     queued: bool
     new: int = 0
     triaged: int = 0
+    transactions: int = 0  # bank alerts put in Transactions, To review
     error: Optional[str] = None
 
 

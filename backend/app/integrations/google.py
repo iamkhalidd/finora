@@ -10,6 +10,7 @@ from typing import Optional
 from urllib.parse import urlencode
 import httpx
 from jose import jwt
+from app.core import alerts
 from app.core.config import settings
 from app.core.crypto import decrypt_str, encrypt_str
 from app.models.assistant import ConnectedAccount
@@ -222,6 +223,26 @@ def _body_text(payload: dict) -> str:
     text = re.split(r"\n(?:On .{5,200}wrote:|-----Original Message-----)", text, maxsplit=1)[0]
     text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
     return re.sub(r"[ \t]+", " ", re.sub(r"\n{3,}", "\n\n", text)).strip()[:BODY_LIMIT]
+
+
+def alert_text(raw: dict) -> str:
+    """Full body text for the bank-alert reader. HTML is preferred because alert tables keep
+    their label/value cells apart there (the reader splits them on tabs)."""
+    plain, html = [], []
+
+    def walk(part: dict):
+        mime = part.get("mimeType", "")
+        data = part.get("body", {}).get("data")
+        if data and mime == "text/plain":
+            plain.append(_decode(data))
+        elif data and mime == "text/html":
+            html.append(_decode(data))
+        for sub in part.get("parts", []) or []:
+            walk(sub)
+
+    walk(raw.get("payload", {}))
+    text = alerts.html_to_text("\n".join(html)) if html else ""
+    return text if text.strip() else "\n".join(plain)
 
 
 def parse_message(raw: dict) -> dict:

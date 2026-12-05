@@ -1,4 +1,3 @@
-import hashlib
 import hmac
 import secrets
 from datetime import datetime
@@ -7,7 +6,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, s
 from sqlalchemy import select, and_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import get_current_user
-from app.core import alerts
+from app.core import alerts, bank_import
 from app.core.config import settings
 from app.core.dates import to_naive
 from app.db.session import get_db
@@ -52,60 +51,6 @@ def _address_out(addr: Optional[InboundAddress]) -> InboundAddressOut:
         last_received_at=addr.last_received_at if addr else None,
         confirmation=confirmation,
     )
-
-
-async def _suggest(db: AsyncSession, user_id: int, tx_type: str, key: Optional[str], description: Optional[str]) -> Optional[str]:
-    # What did the user pick last time for this merchant? Fall back to keywords.
-    if key:
-        res = await db.execute(
-            select(Transaction.category)
-            .join(ImportedTransaction, ImportedTransaction.transaction_id == Transaction.id)
-            .where(and_(
-                ImportedTransaction.user_id == user_id,
-                ImportedTransaction.merchant_key == key,
-                ImportedTransaction.type == tx_type,
-            ))
-            .order_by(desc(ImportedTransaction.id))
-            .limit(1)
-        )
-        previous = res.scalar_one_or_none()
-        if previous:
-            return previous
-    return alerts.keyword_category(tx_type, description)
-
-
-async def _store(db: AsyncSession, user_id: int, email: alerts.EmailMessage, source: str) -> tuple[Optional[ImportedTransaction], bool]:
-    """Returns (item, duplicate). item is None when the email isn't an alert at all."""
-    parsed = alerts.parse_alert(email.subject, email.text, email.sender, email.date)
-    if parsed is None:
-        if not alerts.looks_like_alert(email.subject, email.text):
-            return None, False
-        key = hashlib.sha256(f"raw|{email.subject}|{email.text[:2000]}".encode()).hexdigest()
-        item = ImportedTransaction(
-            user_id=user_id, status="unreadable", source=source, subject=email.subject[:300],
-            raw_excerpt=email.text[:2000], dedupe_key=key, bank=alerts.detect_bank(email.sender, email.text),
-            occurred_at=email.date,
-        )
-    else:
-        key = alerts.dedupe_key(parsed)
-        mkey = alerts.merchant_key(parsed.description)
-        item = ImportedTransaction(
-            user_id=user_id, status="pending", source=source, amount=parsed.amount, type=parsed.type,
-            description=parsed.description, bank=parsed.bank, reference=parsed.reference,
-            occurred_at=parsed.occurred_at or alerts.wat_now(), merchant_key=mkey,
-            suggested_category=await _suggest(db, user_id, parsed.type, mkey, parsed.description),
-            subject=email.subject[:300], dedupe_key=key,
-        )
-
-    existing = await db.execute(
-        select(ImportedTransaction).where(and_(ImportedTransaction.user_id == user_id, ImportedTransaction.dedupe_key == key))
-    )
-    if (found := existing.scalar_one_or_none()) is not None:
-        return found, True
-    db.add(item)
-    await db.flush()
-    await db.refresh(item)
-    return item, False
 
 
 async def _get_owned(db: AsyncSession, id: int, user: User) -> ImportedTransaction:
@@ -155,7 +100,7 @@ async def paste_alert(payload: PasteRequest, current_user: User = Depends(get_cu
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Couldn't find an amount and whether it's a debit or credit in that text.",
         )
-    item, duplicate = await _store(db, current_user.id, email, source="paste")
+    item, duplicate = await bank_import.store_alert(db, current_user.id, email, source="paste")
     return {"duplicate": duplicate, "item": item}
 
 
@@ -260,7 +205,7 @@ async def inbound_email(
         addr.confirmation_at = alerts.wat_now()
         return {"status": "gmail_confirmation"}
 
-    item, duplicate = await _store(db, addr.user_id, email, source="email")
+    item, duplicate = await bank_import.store_alert(db, addr.user_id, email, source="email")
     if item is None:
         return {"status": "ignored"}
     return {"status": "duplicate" if duplicate else item.status, "id": item.id}

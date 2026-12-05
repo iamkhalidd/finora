@@ -8,10 +8,12 @@ import logging
 from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import actions as action_log
+from app.core import alerts, bank_import
 from app.integrations import deepseek, google
+from app.models.email_import import ImportedTransaction
 from app.models.assistant import (
     AssistantAction, AssistantBriefing, AssistantSettings, ConnectedAccount, EmailMessage,
 )
@@ -29,6 +31,10 @@ FETCH_PAUSE = 0.2  # seconds between message reads
 TRIAGE_WINDOW = timedelta(days=3)
 TRIAGE_PER_RUN = 40
 FOLLOW_UP_AFTER = timedelta(days=2)
+# Bank emails already looked at for a transaction. Kept in labels: the table has no column for it.
+ALERT_CHECKED = "FINORA_ALERT_CHECKED"
+ALERT_BACKFILL_PER_RUN = 30
+WAT = timedelta(hours=1)  # bank alert times are Lagos time
 
 
 def email_dict(e: EmailMessage) -> dict:
@@ -62,7 +68,7 @@ async def sync_account(db: AsyncSession, account: ConnectedAccount) -> dict:
     """Fetch new mail for one account and triage it. Errors are recorded on the account."""
     user = await db.get(User, account.user_id)
     prefs = await settings_for(db, account.user_id)
-    new = triaged = 0
+    new = triaged = alerts_found = 0
     try:
         ids = await google.list_message_ids(account, SYNC_QUERY, SYNC_LIMIT)
         known = set((await db.execute(
@@ -73,11 +79,16 @@ async def sync_account(db: AsyncSession, account: ConnectedAccount) -> dict:
             for i, gmail_id in enumerate(todo):
                 if i:
                     await asyncio.sleep(FETCH_PAUSE)
-                parsed = google.parse_message(await google.get_message(account, gmail_id))
+                raw = await google.get_message(account, gmail_id)
+                parsed = google.parse_message(raw)
                 if not parsed["is_sent"] and is_excluded(parsed, prefs):
                     continue
-                db.add(EmailMessage(user_id=account.user_id, account_id=account.id, **parsed))
+                row = EmailMessage(user_id=account.user_id, account_id=account.id, **parsed)
+                db.add(row)
                 new += 1
+                if not row.is_sent and bank_import.bank_sender(row.from_addr or ""):
+                    alerts_found += await import_alert(db, row, raw)
+            alerts_found += await backfill_alerts(db, account)
         except google.RateLimited:
             log.info("Gmail rate limit for account %s after %s new messages; continuing next run", account.id, new)
         await db.flush()
@@ -90,7 +101,52 @@ async def sync_account(db: AsyncSession, account: ConnectedAccount) -> dict:
         account.last_error = str(exc)[:500]
     account.last_sync_at = datetime.utcnow()
     await db.flush()
-    return {"new": new, "triaged": triaged, "error": account.last_error}
+    return {"new": new, "triaged": triaged, "transactions": alerts_found, "error": account.last_error}
+
+
+def _naira(amount: float) -> str:
+    return f"₦{amount:,.2f}"
+
+
+async def import_alert(db: AsyncSession, row: EmailMessage, raw: dict) -> int:
+    """Put the transaction from a bank alert email in "To review". Returns 1 for a new one.
+
+    Alert emails are read here, without AI, and never go to triage or the briefing."""
+    if ALERT_CHECKED in (row.labels or []):
+        return 0
+    row.labels = [*(row.labels or []), ALERT_CHECKED]
+    email = alerts.EmailMessage(
+        sender=row.from_addr or "", subject=row.subject or "", text=google.alert_text(raw),
+        date=row.received_at + WAT if row.received_at else None,
+    )
+    try:
+        item, duplicate = await bank_import.store_alert(db, row.user_id, email, source="gmail", keep_unreadable=False)
+    except (ValueError, TypeError, AttributeError, IndexError) as exc:  # an alert layout the reader trips on
+        log.warning("couldn't read bank email %s: %s", row.id, exc)
+        return 0
+    if item is None:
+        return 0  # a bank email, but not a transaction (login alert, promo): triage as usual
+    kind = "Money in" if item.type == "income" else "Money out"
+    row.category, row.priority, row.needs_reply = "bank_alert", "low", False
+    row.summary = f"{kind}: {_naira(item.amount or 0)} {item.description or ''}".strip()[:500]
+    row.triaged_at = datetime.utcnow()
+    return 0 if duplicate else 1
+
+
+async def backfill_alerts(db: AsyncSession, account: ConnectedAccount) -> int:
+    """Bank emails synced before alerts were read from Gmail: read them once now."""
+    rows = (await db.execute(
+        select(EmailMessage).where(and_(
+            EmailMessage.account_id == account.id, EmailMessage.is_sent.is_(False),
+        )).order_by(EmailMessage.received_at.desc())
+    )).scalars().all()
+    todo = [r for r in rows if ALERT_CHECKED not in (r.labels or []) and bank_import.bank_sender(r.from_addr or "")]
+    found = 0
+    for i, row in enumerate(todo[:ALERT_BACKFILL_PER_RUN]):
+        if i:
+            await asyncio.sleep(FETCH_PAUSE)
+        found += await import_alert(db, row, await google.get_message(account, row.gmail_id))
+    return found
 
 
 async def triage_pending(db: AsyncSession, user_id: int, user_name: str) -> int:
@@ -148,11 +204,18 @@ async def make_briefing(db: AsyncSession, user: User, prefs: AssistantSettings) 
         select(EmailMessage).where(and_(
             EmailMessage.user_id == user.id, EmailMessage.is_sent.is_(False),
             EmailMessage.received_at >= since, EmailMessage.done.is_(False),
+            or_(EmailMessage.category.is_(None), EmailMessage.category != "bank_alert"),
         )).order_by(EmailMessage.needs_reply.desc(), EmailMessage.received_at.desc())
     )).scalars().all()
     waiting = await follow_ups(db, user.id)
     local_date = local_now(prefs).date().isoformat()
     content = await deepseek.briefing(user.name, local_date, [email_dict(e) for e in emails], waiting)
+    to_review = (await db.execute(select(func.count(ImportedTransaction.id)).where(and_(
+        ImportedTransaction.user_id == user.id, ImportedTransaction.status == "pending",
+    )))).scalar_one()
+    if to_review:
+        s = "" if to_review == 1 else "s"
+        content = f"{content.rstrip()}\n\n{to_review} bank transaction{s} from your email {'is' if to_review == 1 else 'are'} waiting in Transactions, To review."
     row = AssistantBriefing(user_id=user.id, local_date=local_date, content=content)
     db.add(row)
     needs = sum(1 for e in emails if e.needs_reply)

@@ -9,6 +9,8 @@ from app.core.config import settings
 from app.db.session import async_session_maker
 from app.integrations import deepseek, google
 from app.models.assistant import AssistantSettings, ConnectedAccount, EmailMessage
+from app.models.email_import import ImportedTransaction
+from app.tests.test_alerts import ACCESS_TEXT, GTBANK_HTML
 from app.models.user import User
 
 
@@ -136,7 +138,7 @@ async def test_sync_triage_draft_and_send(auth_client, configured, monkeypatch):
     await auth_client.put("/api/v1/assistant/settings", json={"excluded_senders": ["clinic.com"]})
 
     res = await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")
-    assert res.json() == {"queued": False, "new": 3, "triaged": 2, "error": None}
+    assert res.json() == {"queued": False, "new": 3, "triaged": 2, "transactions": 0, "error": None}
     # A second sync finds nothing new
     assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["new"] == 0
 
@@ -272,7 +274,7 @@ async def test_sync_survives_rate_limit_and_pages(auth_client, configured, monke
 
     # Cut short by Gmail: keeps and sorts what it got, no error shown
     assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json() == \
-        {"queued": False, "new": 2, "triaged": 2, "error": None}
+        {"queued": False, "new": 2, "triaged": 2, "transactions": 0, "error": None}
     # Next runs pick up the rest, a few at a time
     assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["new"] == 3
     assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["new"] == 0
@@ -285,3 +287,103 @@ def test_rate_limit_detection():
     assert google._rate_limited(httpx.Response(429))
     assert google._rate_limited(httpx.Response(403, text='{"error": {"message": "Quota exceeded for quota metric"}}'))
     assert not google._rate_limited(httpx.Response(403, text='{"error": {"message": "Insufficient Permission"}}'))
+
+
+def html_raw(gid, sender, subject, html, minutes_ago=30):
+    raw = gmail_raw(gid, gid, sender, subject, "", minutes_ago=minutes_ago)
+    raw["payload"]["parts"] = [{"mimeType": "text/html", "body": {"data": b64(html)}}]
+    return raw
+
+
+async def test_sync_imports_bank_alerts_without_ai(auth_client, configured, monkeypatch):
+    account_id = await _connect(auth_client, monkeypatch)
+    inbox = {
+        "a1": html_raw("a1", "GeNS <GeNS@gtbank.com>", "GeNS Transaction Alert [Debit: NGN4,500.00]", GTBANK_HTML),
+        "a2": gmail_raw("a2", "a2", "Access <alerts@accessbankplc.com>", "Access Bank Transaction Alert", ACCESS_TEXT),
+        "a3": gmail_raw("a3", "a3", "GTBank <news@gtbank.com>", "Login notification", "You signed in to GTWorld today."),
+        "m1": gmail_raw("m1", "m1", "Tolu <tolu@example.com>", "Lunch?", "Free on Friday?"),
+    }
+    triaged = []
+
+    async def fake_list(account, query, limit):
+        return list(inbox)
+
+    async def fake_get(account, gid):
+        return inbox[gid]
+
+    async def fake_triage(email, user_name):
+        triaged.append(email["subject"])
+        return {"category": "fyi", "priority": "low", "needs_reply": False, "summary": "s"}
+
+    monkeypatch.setattr(google, "list_message_ids", fake_list)
+    monkeypatch.setattr(google, "get_message", fake_get)
+    monkeypatch.setattr(deepseek, "triage", fake_triage)
+
+    res = (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()
+    assert (res["new"], res["transactions"], res["triaged"]) == (4, 2, 2)
+    # Alerts never reach the AI; the login email is a bank email but not a transaction
+    assert sorted(triaged) == ["Login notification", "Lunch?"]
+
+    review = (await auth_client.get("/api/v1/imports/")).json()
+    assert {(r["bank"], r["type"], r["amount"], r["source"]) for r in review} == {
+        ("GTBank", "expense", 4500.0, "gmail"), ("Access Bank", "income", 350000.0, "gmail"),
+    }
+    async with async_session_maker() as db:
+        gt = (await db.execute(select(EmailMessage).where(EmailMessage.gmail_id == "a1"))).scalar_one()
+        assert gt.category == "bank_alert" and not gt.needs_reply
+        assert gt.summary.startswith("Money out: ₦4,500.00")
+
+    # The same alert again (say, a second copy) doesn't make a second transaction
+    inbox["a4"] = html_raw("a4", "GeNS <GeNS@gtbank.com>", "GeNS Transaction Alert [Debit: NGN4,500.00]", GTBANK_HTML)
+    assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["transactions"] == 0
+    assert len((await auth_client.get("/api/v1/imports/")).json()) == 2
+
+
+async def test_bank_emails_synced_earlier_are_read_once(auth_client, configured, monkeypatch):
+    account_id = await _connect(auth_client, monkeypatch)
+    alert = html_raw("a1", "GeNS <GeNS@gtbank.com>", "GeNS Transaction Alert [Debit: NGN4,500.00]", GTBANK_HTML)
+    async with async_session_maker() as db:
+        db.add(EmailMessage(user_id=1, account_id=account_id, **google.parse_message(alert)))
+        await db.commit()
+    gets = []
+
+    async def fake_list(account, query, limit):
+        return ["a1"]
+
+    async def fake_get(account, gid):
+        gets.append(gid)
+        return alert
+
+    monkeypatch.setattr(google, "list_message_ids", fake_list)
+    monkeypatch.setattr(google, "get_message", fake_get)
+    monkeypatch.setattr(mail, "FETCH_PAUSE", 0)
+
+    assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["transactions"] == 1
+    assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["transactions"] == 0
+    assert gets == ["a1"]  # fetched once, then marked as checked
+    async with async_session_maker() as db:
+        assert (await db.execute(select(ImportedTransaction.source))).scalar_one() == "gmail"
+
+
+async def test_briefing_leaves_out_alerts_and_points_to_review(auth_client, configured, monkeypatch):
+    account_id = await _connect(auth_client, monkeypatch)
+    alert = html_raw("a1", "GeNS <GeNS@gtbank.com>", "GeNS Transaction Alert [Debit: NGN4,500.00]", GTBANK_HTML)
+    seen = []
+
+    async def fake_list(account, query, limit):
+        return ["a1"]
+
+    async def fake_get(account, gid):
+        return alert
+
+    async def fake_briefing(name, date, emails, follow_ups):
+        seen.extend(e["subject"] for e in emails)
+        return "Morning."
+
+    monkeypatch.setattr(google, "list_message_ids", fake_list)
+    monkeypatch.setattr(google, "get_message", fake_get)
+    monkeypatch.setattr(deepseek, "briefing", fake_briefing)
+    await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")
+    res = (await auth_client.post("/api/v1/assistant/briefing")).json()
+    assert seen == []
+    assert res["content"] == "Morning.\n\n1 bank transaction from your email is waiting in Transactions, To review."
