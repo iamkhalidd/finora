@@ -19,6 +19,12 @@ class Settings(BaseSettings):
     # an email worker to /api/v1/inbound/email with this shared secret. Both unset = off.
     INBOUND_EMAIL_DOMAIN: str = ""
     INBOUND_EMAIL_SECRET: str = ""
+    # Assistant: background jobs run through Redis (arq). Unset = jobs are not queued.
+    REDIS_URL: str = ""
+    # Fernet key(s) for tokens of connected accounts (Gmail, calendar...). Comma-separated:
+    # the first encrypts, all decrypt, so keys can be rotated. Generate one with
+    # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+    TOKEN_ENCRYPTION_KEY: str = ""
 
     @property
     def cors_origin_list(self) -> list[str]:

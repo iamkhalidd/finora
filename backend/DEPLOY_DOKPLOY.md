@@ -67,6 +67,37 @@ so `create_all` doesn't create empty tables first (if it already did, add
   `npx wrangler deploy`.
 - Once everything works, suspend the Render service and the old database.
 
+## 5. Assistant: Redis and the background worker
+
+The assistant runs its jobs (email sync, briefings, approved actions) in a separate
+worker process that reads jobs from Redis. The API keeps working without them, but
+approved actions then run inside the request and nothing runs on a schedule.
+
+1. **Redis:** Create Service → Database → **Redis** (`finora-redis`). Deploy it and
+   copy its **Internal Connection URL** (`redis://default:<pw>@<host>:6379`).
+2. **Encryption key** for stored account tokens. Generate one locally:
+   ```bash
+   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+   ```
+   Keep a copy somewhere safe: losing it means everyone has to reconnect their accounts.
+3. **finora-api → Environment:** add
+   ```
+   REDIS_URL=<internal Redis URL>
+   TOKEN_ENCRYPTION_KEY=<key from step 2>
+   ```
+   and redeploy.
+4. **Worker:** Create Service → Application (`finora-worker`), same GitHub repo, branch,
+   build type and build path as the API. Copy the API's whole environment into it.
+   Under **Advanced → Run command** set:
+   ```
+   arq app.worker.WorkerSettings
+   ```
+   No domain and no port: the worker only talks to Redis and Postgres. Deploy it.
+5. In the app open **Settings → Assistant**. The "System" card at the bottom should show
+   the job queue connected, the background worker running and token encryption on.
+
+To rotate the encryption key, put the new key first: `TOKEN_ENCRYPTION_KEY=<new>,<old>`.
+
 ## Backups
 
 Dokploy → finora-db → **Backups**: add an S3 destination and a daily schedule.

@@ -1,7 +1,7 @@
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
 import { toLocalISO } from "@/lib/format";
 import { estimatePnl, normalizePair } from "@/lib/trading";
-import type { Budget, ImportedTransaction, Trade, Transaction } from "@/lib/types";
+import type { AssistantAction, AssistantSettings, Budget, ImportedTransaction, Trade, Transaction } from "@/lib/types";
 import { DEMO_DATA } from "./mode";
 import { seedDemo, type DemoState, type StoredImport } from "./seed";
 
@@ -325,7 +325,66 @@ function route(method: string, path: string, params: Record<string, string>, bod
     return approveItem(item, body);
   }
 
+  if (seg[0] === "assistant") {
+    const a = (s.assistant ??= seedAssistant(newId));
+    if (seg[1] === "status") {
+      return { queue_configured: true, worker_last_seen: new Date().toISOString(), worker_online: true, encryption_configured: true };
+    }
+    if (seg[1] === "settings") {
+      if (method === "put") {
+        const next = { ...a.settings };
+        for (const key of Object.keys(next) as (keyof AssistantSettings)[]) {
+          if (body[key] !== undefined) (next as Record<string, unknown>)[key] = body[key];
+        }
+        next.excluded_senders = (next.excluded_senders ?? []).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+        a.settings = next;
+      }
+      return a.settings;
+    }
+    if (seg[1] === "accounts") return [];
+    if (seg[1] === "actions") {
+      if (!seg[2]) {
+        const list = params.status ? a.actions.filter((x) => x.status === params.status) : a.actions;
+        return [...list].sort((x, y) => y.created_at.localeCompare(x.created_at) || y.id - x.id);
+      }
+      const action = a.actions.find((x) => x.id === Number(seg[2]));
+      if (!action) throw notFound("Action");
+      if (action.status !== "proposed") throw new HttpError(400, "This action was already handled");
+      const now = new Date().toISOString();
+      action.decided_at = now;
+      if (seg[3] === "reject") {
+        action.status = "rejected";
+      } else {
+        // Nothing leaves the demo: approved actions just complete
+        action.status = "executed";
+        action.executed_at = now;
+        action.result = {};
+      }
+      return action;
+    }
+  }
+
   throw new HttpError(404, "Not found");
+}
+
+function seedAssistant(newId: () => number): NonNullable<DemoState["assistant"]> {
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60000).toISOString();
+  const action = (kind: string, summary: string, status: AssistantAction["status"], minutesAgo: number): AssistantAction => ({
+    id: newId(), kind, summary, status, requires_approval: status === "proposed", payload: {}, result: status === "executed" ? {} : null,
+    error: null, source: "assistant", created_at: at(minutesAgo), decided_at: null, executed_at: status === "executed" ? at(minutesAgo) : null,
+  });
+  return {
+    settings: {
+      enabled: true, timezone: "Africa/Lagos", briefing_time: "06:00", quiet_hours_start: "22:00", quiet_hours_end: "07:00",
+      excluded_senders: [], excluded_labels: [],
+    },
+    actions: [
+      action("email.send", "Reply to Tolu Adeyemi: confirm you received the ₦50,000 concert refund", "proposed", 25),
+      action("calendar.create", "Add “Landlord: rent review” on Friday at 4 pm", "proposed", 90),
+      action("note", "Morning briefing: 14 new emails, 3 need a reply, 1 bill due Thursday", "executed", 300),
+      action("note", "Filed 9 newsletters under Later", "executed", 310),
+    ],
+  };
 }
 
 export async function demoAdapter(config: InternalAxiosRequestConfig): Promise<AxiosResponse> {

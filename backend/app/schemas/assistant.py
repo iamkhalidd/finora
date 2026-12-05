@@ -1,0 +1,114 @@
+import re
+from datetime import datetime
+from typing import Any, List, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from pydantic import BaseModel, Field, field_validator
+
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _check_time(v: Optional[str]) -> Optional[str]:
+    if v in (None, ""):
+        return None
+    if not _HHMM.match(v):
+        raise ValueError("Use 24-hour HH:MM, e.g. 06:30")
+    return v
+
+
+class AssistantSettingsOut(BaseModel):
+    enabled: bool
+    timezone: str
+    briefing_time: str
+    quiet_hours_start: Optional[str]
+    quiet_hours_end: Optional[str]
+    excluded_senders: List[str]
+    excluded_labels: List[str]
+
+    class Config:
+        from_attributes = True
+
+
+class AssistantSettingsUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    timezone: Optional[str] = None
+    briefing_time: Optional[str] = None
+    quiet_hours_start: Optional[str] = None
+    quiet_hours_end: Optional[str] = None
+    excluded_senders: Optional[List[str]] = Field(default=None, max_length=200)
+    excluded_labels: Optional[List[str]] = Field(default=None, max_length=100)
+
+    @field_validator("timezone")
+    @classmethod
+    def _tz(cls, v):
+        if v is None:
+            return v
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("Unknown time zone")
+        return v
+
+    @field_validator("briefing_time")
+    @classmethod
+    def _briefing(cls, v):
+        if v is None:
+            return v
+        if not _check_time(v):
+            raise ValueError("Briefing time is required")
+        return v
+
+    @field_validator("quiet_hours_start", "quiet_hours_end")
+    @classmethod
+    def _quiet(cls, v):
+        return _check_time(v)
+
+    @field_validator("excluded_senders", "excluded_labels")
+    @classmethod
+    def _clean_list(cls, v):
+        if v is None:
+            return v
+        out: list[str] = []
+        for item in v:
+            item = item.strip().lower()[:255]
+            if item and item not in out:
+                out.append(item)
+        return out
+
+
+class AssistantActionOut(BaseModel):
+    id: int
+    kind: str
+    summary: str
+    status: str
+    requires_approval: bool
+    payload: dict[str, Any]
+    result: Optional[dict[str, Any]]
+    error: Optional[str]
+    source: str
+    created_at: datetime
+    decided_at: Optional[datetime]
+    executed_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
+
+
+class ConnectedAccountOut(BaseModel):
+    id: int
+    provider: str
+    account_email: str
+    scopes: List[str]
+    status: str
+    last_sync_at: Optional[datetime]
+    last_error: Optional[str]
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class AssistantStatus(BaseModel):
+    queue_configured: bool
+    worker_last_seen: Optional[datetime]
+    worker_online: bool
+    encryption_configured: bool

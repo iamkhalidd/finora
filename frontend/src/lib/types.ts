@@ -106,3 +106,48 @@ export interface InboundAddress {
   last_received_at: string | null;
   confirmation: { code: string | null; link: string | null; received_at: string } | null;
 }
+
+export type AssistantActionStatus = "proposed" | "approved" | "rejected" | "executed" | "failed";
+
+export interface AssistantSettings {
+  enabled: boolean;
+  timezone: string;
+  briefing_time: string;
+  quiet_hours_start: string | null;
+  quiet_hours_end: string | null;
+  excluded_senders: string[];
+  excluded_labels: string[];
+}
+
+export interface AssistantAction {
+  id: number;
+  kind: string;
+  summary: string;
+  status: AssistantActionStatus;
+  requires_approval: boolean;
+  payload: Record<string, unknown>;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  source: "assistant" | "user" | "system";
+  created_at: string;
+  decided_at: string | null;
+  executed_at: string | null;
+}
+
+export interface ConnectedAccount {
+  id: number;
+  provider: string;
+  account_email: string;
+  scopes: string[];
+  status: "active" | "error" | "revoked";
+  last_sync_at: string | null;
+  last_error: string | null;
+  created_at: string;
+}
+
+export interface AssistantStatus {
+  queue_configured: boolean;
+  worker_last_seen: string | null;
+  worker_online: boolean;
+  encryption_configured: boolean;
+}

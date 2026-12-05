@@ -1,4 +1,4 @@
-import type { Budget, ImportedTransaction, Trade, Transaction, User } from "@/lib/types";
+import type { AssistantAction, AssistantSettings, Budget, ImportedTransaction, Trade, Transaction, User } from "@/lib/types";
 import { toLocalISO } from "@/lib/format";
 
 /** Like the API type, but the store also keeps items the user already handled. */
@@ -10,6 +10,8 @@ export interface DemoState {
   budgets: Omit<Budget, "spent">[];
   trades: Trade[];
   imports: StoredImport[];
+  /** Added after launch, so older saved demos don't have it until first use */
+  assistant?: { settings: AssistantSettings; actions: AssistantAction[] };
   nextId: number;
 }
 

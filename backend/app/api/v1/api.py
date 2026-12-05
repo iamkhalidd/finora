@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from app.api.v1.endpoints import auth, users, transactions, budgets, trades, imports
+from app.api.v1.endpoints import auth, users, transactions, budgets, trades, imports, assistant
 
 api_router = APIRouter()
 
@@ -10,3 +10,4 @@ api_router.include_router(budgets.router, prefix="/budgets", tags=["budgets"])
 api_router.include_router(trades.router, prefix="/trades", tags=["trades"])
 api_router.include_router(imports.router, prefix="/imports", tags=["imports"])
 api_router.include_router(imports.inbound_router, prefix="/inbound", tags=["inbound"])
+api_router.include_router(assistant.router, prefix="/assistant", tags=["assistant"])

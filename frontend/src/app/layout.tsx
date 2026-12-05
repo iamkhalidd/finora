@@ -10,7 +10,7 @@ const display = Bricolage_Grotesque({ subsets: ["latin"], weight: ["600", "700",
 // Only these Material Symbols are downloaded (a few KB instead of ~1MB).
 // Add any new <Icon name="..."> here.
 const ICON_NAMES = [
-  "account_balance", "account_balance_wallet", "add", "add_card", "arrow_back", "autorenew",
+  "account_balance", "account_balance_wallet", "add", "add_card", "add_link", "arrow_back", "assistant", "autorenew",
   "badge", "bolt", "candlestick_chart", "category", "celebration", "check", "check_circle",
   "chevron_left", "chevron_right", "close", "cloud_off", "content_copy", "content_paste",
   "contrast", "currency_exchange", "delete", "directions_car", "done_all", "edit", "error",
