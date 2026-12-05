@@ -4,6 +4,7 @@ export const NAV_ITEMS = [
   { label: "Transactions", icon: "receipt_long", href: "/transactions", match: ["/transactions", "/imports"], badge: "imports" as const },
   { label: "Budgets", icon: "pie_chart", href: "/budgets", match: ["/budgets"] },
   { label: "Trading", icon: "candlestick_chart", href: "/trades", match: ["/trades"] },
+  { label: "Assistant", icon: "assistant", href: "/assistant", match: ["/assistant"] },
 ];
 
 export function isActive(pathname: string, match: string[]) {

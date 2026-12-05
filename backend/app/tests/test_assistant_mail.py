@@ -245,3 +245,43 @@ async def test_briefing_now_and_due(auth_client, configured, monkeypatch):
         if later.date() == now.date():
             prefs.briefing_time = later.strftime("%H:%M")
             assert not await mail.briefing_due(db, prefs)
+
+
+async def test_sync_survives_rate_limit_and_pages(auth_client, configured, monkeypatch):
+    account_id = await _connect(auth_client, monkeypatch)
+    monkeypatch.setattr(mail, "FETCH_PER_RUN", 3)
+    monkeypatch.setattr(mail, "FETCH_PAUSE", 0)
+    inbox = {f"m{i}": gmail_raw(f"m{i}", f"t{i}", "X <x@y.com>", f"Mail {i}", "hi") for i in range(5)}
+    calls = {"n": 0}
+
+    async def fake_list(account, query, limit):
+        return list(inbox)
+
+    async def fake_get(account, gid):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise google.RateLimited("slow down")
+        return inbox[gid]
+
+    async def fake_triage(email, user_name):
+        return {"category": "fyi", "priority": "low", "needs_reply": False, "summary": "s"}
+
+    monkeypatch.setattr(google, "list_message_ids", fake_list)
+    monkeypatch.setattr(google, "get_message", fake_get)
+    monkeypatch.setattr(deepseek, "triage", fake_triage)
+
+    # Cut short by Gmail: keeps and sorts what it got, no error shown
+    assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json() == \
+        {"queued": False, "new": 2, "triaged": 2, "error": None}
+    # Next runs pick up the rest, a few at a time
+    assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["new"] == 3
+    assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["new"] == 0
+    actions = (await auth_client.get("/api/v1/assistant/actions")).json()
+    assert actions[-1]["summary"].startswith("Connected Gmail") and actions[-1]["status"] == "executed"
+
+
+def test_rate_limit_detection():
+    import httpx
+    assert google._rate_limited(httpx.Response(429))
+    assert google._rate_limited(httpx.Response(403, text='{"error": {"message": "Quota exceeded for quota metric"}}'))
+    assert not google._rate_limited(httpx.Response(403, text='{"error": {"message": "Insufficient Permission"}}'))

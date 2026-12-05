@@ -61,7 +61,8 @@ function ActionRow({ action }: { action: AssistantAction }) {
   const payload = action.payload as { to?: string; body?: string };
   const [body, setBody] = useState(payload.body ?? "");
   const [error, setError] = useState("");
-  const status = STATUS_LABEL[action.status];
+  // Notes written before notes were marked done on creation are still "approved"
+  const status = STATUS_LABEL[action.kind === "note" && action.status === "approved" ? "executed" : action.status];
   const busy = approve.isPending || reject.isPending || editDraft.isPending;
 
   useEffect(() => setBody(payload.body ?? ""), [payload.body]);
@@ -275,13 +276,12 @@ export default function AssistantPage() {
     }
   };
 
-  if (settings.isError) return (<><PageHeader title="Assistant" back="/profile" /><div className="px-4"><ErrorState onRetry={() => settings.refetch()} /></div></>);
+  if (settings.isError) return (<><PageHeader title="Assistant" /><div className="px-4"><ErrorState onRetry={() => settings.refetch()} /></div></>);
 
   return (
     <>
       <PageHeader
         title="Assistant"
-        back="/profile"
         right={
           <Link href="/assistant/settings" aria-label="Assistant settings" className="w-10 h-10 rounded-full flex items-center justify-center text-muted hover:text-ink hover:bg-surface">
             <Icon name="settings" size={22} />

@@ -37,6 +37,8 @@ async def propose(
     )
     db.add(action)
     await db.flush()
+    if kind == "note" and not requires_approval:
+        await execute(db, action)  # a note is just a record: it's done the moment it's written
     return action
 
 

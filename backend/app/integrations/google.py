@@ -1,4 +1,5 @@
 """Google OAuth and the parts of the Gmail API the assistant uses, over plain HTTPS."""
+import asyncio
 import base64
 import re
 from datetime import datetime, timedelta
@@ -36,6 +37,21 @@ class GoogleError(RuntimeError):
 
 class ReconnectNeeded(GoogleError):
     """The refresh token was revoked or expired (testing-mode apps: every 7 days)."""
+
+
+class RateLimited(GoogleError):
+    """Gmail asked us to slow down and kept doing so after we waited."""
+
+
+RETRY_WAITS = (5, 20)  # seconds to wait before each retry after a rate limit
+
+
+def _rate_limited(res: httpx.Response) -> bool:
+    if res.status_code == 429:
+        return True
+    return res.status_code == 403 and any(
+        marker in res.text for marker in ("rateLimitExceeded", "userRateLimitExceeded", "Quota exceeded", "RATE_LIMIT_EXCEEDED")
+    )
 
 
 def google_configured() -> bool:
@@ -140,7 +156,17 @@ async def revoke(account: ConnectedAccount) -> None:
 async def _gmail(account: ConnectedAccount, method: str, path: str, **kwargs) -> dict:
     token = await access_token(account)
     async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.request(method, f"{GMAIL}{path}", headers={"Authorization": f"Bearer {token}"}, **kwargs)
+        for wait in (*RETRY_WAITS, None):
+            res = await client.request(method, f"{GMAIL}{path}", headers={"Authorization": f"Bearer {token}"}, **kwargs)
+            if not _rate_limited(res):
+                break
+            if wait is None:
+                raise RateLimited("Gmail is busy. The rest will come in on the next sync")
+            try:
+                wait = max(wait, min(60, int(res.headers.get("retry-after", 0))))
+            except ValueError:
+                pass
+            await asyncio.sleep(wait)
     if res.status_code == 401:
         raise ReconnectNeeded("Google access was revoked. Reconnect Gmail to continue")
     if res.status_code >= 400:

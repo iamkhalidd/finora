@@ -3,6 +3,7 @@
 Nothing here sends mail on its own. Sending is the "email.send" action, which only runs
 after the user approves it, and only to someone who is already part of that thread.
 """
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from typing import Optional
@@ -21,6 +22,10 @@ log = logging.getLogger(__name__)
 # Keep two weeks so follow-ups can see whether a sent email got an answer; skip bulk mail.
 SYNC_QUERY = "newer_than:14d -in:spam -in:trash -in:draft -category:promotions -category:social"
 SYNC_LIMIT = 300
+# Gmail limits how fast one user can be read, so each run fetches at most this many
+# new messages, a little apart. The first sync fills in over a few runs.
+FETCH_PER_RUN = 60
+FETCH_PAUSE = 0.2  # seconds between message reads
 TRIAGE_WINDOW = timedelta(days=3)
 TRIAGE_PER_RUN = 40
 FOLLOW_UP_AFTER = timedelta(days=2)
@@ -63,15 +68,20 @@ async def sync_account(db: AsyncSession, account: ConnectedAccount) -> dict:
         known = set((await db.execute(
             select(EmailMessage.gmail_id).where(EmailMessage.account_id == account.id)
         )).scalars())
-        for gmail_id in ids:
-            if gmail_id in known:
-                continue
-            parsed = google.parse_message(await google.get_message(account, gmail_id))
-            if not parsed["is_sent"] and is_excluded(parsed, prefs):
-                continue
-            db.add(EmailMessage(user_id=account.user_id, account_id=account.id, **parsed))
-            new += 1
+        todo = [gmail_id for gmail_id in ids if gmail_id not in known][:FETCH_PER_RUN]  # newest first
+        try:
+            for i, gmail_id in enumerate(todo):
+                if i:
+                    await asyncio.sleep(FETCH_PAUSE)
+                parsed = google.parse_message(await google.get_message(account, gmail_id))
+                if not parsed["is_sent"] and is_excluded(parsed, prefs):
+                    continue
+                db.add(EmailMessage(user_id=account.user_id, account_id=account.id, **parsed))
+                new += 1
+        except google.RateLimited:
+            log.info("Gmail rate limit for account %s after %s new messages; continuing next run", account.id, new)
         await db.flush()
+        # Sort what arrived even when Gmail cut the run short
         triaged = await triage_pending(db, account.user_id, user.name if user else "the user")
         account.status, account.last_error = "active", None
     except google.ReconnectNeeded as exc:
