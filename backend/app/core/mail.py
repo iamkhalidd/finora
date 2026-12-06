@@ -128,6 +128,9 @@ async def import_alert(db: AsyncSession, row: EmailMessage, raw: dict) -> int:
         return 0
     if item is None:
         return 0  # a bank email, but not a transaction (login alert, promo): triage as usual
+    if not duplicate and item.status == "pending" and item.amount and item.type:
+        # Straight into the transactions; the user sorts categories later if they want
+        await bank_import.record(db, item)
     kind = "Money in" if item.type == "income" else "Money out"
     row.category, row.priority, row.needs_reply = "bank_alert", "low", False
     row.summary = f"{kind}: {_naira(item.amount or 0)} {item.description or ''}".strip()[:500]
@@ -152,6 +155,15 @@ async def backfill_alerts(db: AsyncSession, account: ConnectedAccount) -> int:
         for r in old:
             r.labels = [label for label in r.labels if label not in OLD_ALERT_MARKERS]
         await db.flush()
+    # Alerts from Gmail that were left waiting for review before they were added automatically
+    await db.flush()  # the session doesn't autoflush: alerts recorded this run must show as added
+    waiting = (await db.execute(select(ImportedTransaction).where(and_(
+        ImportedTransaction.user_id == account.user_id, ImportedTransaction.source == "gmail",
+        ImportedTransaction.status == "pending",
+    )))).scalars().all()
+    for item in waiting:
+        if item.status == "pending" and item.amount and item.type:
+            await bank_import.record(db, item)
     todo = [r for r in rows if ALERT_CHECKED not in (r.labels or []) and bank_import.bank_sender(r.from_addr or "")]
     found = 0
     for i, row in enumerate(todo[:ALERT_BACKFILL_PER_RUN]):
@@ -222,12 +234,13 @@ async def make_briefing(db: AsyncSession, user: User, prefs: AssistantSettings) 
     waiting = await follow_ups(db, user.id)
     local_date = local_now(prefs).date().isoformat()
     content = await deepseek.briefing(user.name, local_date, [email_dict(e) for e in emails], waiting)
-    to_review = (await db.execute(select(func.count(ImportedTransaction.id)).where(and_(
-        ImportedTransaction.user_id == user.id, ImportedTransaction.status == "pending",
+    added = (await db.execute(select(func.count(ImportedTransaction.id)).where(and_(
+        ImportedTransaction.user_id == user.id, ImportedTransaction.source == "gmail",
+        ImportedTransaction.status == "approved", ImportedTransaction.created_at >= since,
     )))).scalar_one()
-    if to_review:
-        s = "" if to_review == 1 else "s"
-        content = f"{content.rstrip()}\n\n{to_review} bank transaction{s} from your email {'is' if to_review == 1 else 'are'} waiting in Transactions, To review."
+    if added:
+        s = "" if added == 1 else "s"
+        content = f"{content.rstrip()}\n\n{added} bank transaction{s} from your email {'was' if added == 1 else 'were'} added to Transactions since yesterday."
     row = AssistantBriefing(user_id=user.id, local_date=local_date, content=content)
     db.add(row)
     needs = sum(1 for e in emails if e.needs_reply)

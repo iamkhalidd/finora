@@ -57,7 +57,7 @@ export default function ImportSetupPage() {
           <div className="text-sm">
             <p className="font-bold">Easiest: connect Gmail in the Assistant</p>
             <p className="text-muted mt-1">
-              Once Gmail is connected, alerts from your bank are read on every sync and land in To review. No forwarding needed.
+              Once Gmail is connected, alerts from your bank are read on every sync and added to your transactions. No forwarding needed.
             </p>
             <Link href="/assistant" className="text-primary font-semibold inline-block mt-2">Open the Assistant</Link>
           </div>

@@ -72,6 +72,24 @@ async def store_alert(
     return item, False
 
 
+# Used when a transaction is added before the user has picked a category
+FALLBACK_CATEGORY = {"expense": "Others", "income": "Other Income"}
+
+
+async def record(db: AsyncSession, item: ImportedTransaction) -> Transaction:
+    """Add a waiting alert to the transactions now. The category is the suggestion, or
+    Others / Other Income for the user to change later."""
+    tx = Transaction(
+        user_id=item.user_id, amount=item.amount, type=item.type,
+        category=item.suggested_category or FALLBACK_CATEGORY.get(item.type, "Others"),
+        notes=(item.description or "")[:200] or None, date=item.occurred_at or alerts.wat_now(),
+    )
+    db.add(tx)
+    await db.flush()
+    item.status, item.transaction_id = "approved", tx.id
+    return tx
+
+
 def bank_sender(sender: str) -> Optional[str]:
     """The bank's name when the email comes straight from a known bank domain."""
     domain = (sender or "").lower().rsplit("@", 1)[-1]

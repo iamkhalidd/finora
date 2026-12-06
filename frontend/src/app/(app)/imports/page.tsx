@@ -103,7 +103,7 @@ export default function ImportsPage() {
               title="Nothing to review"
               description={
                 gmail
-                  ? `Bank alerts that arrive in ${gmail.account_email} show up here on their own, ready to add.`
+                  ? `Bank alerts that arrive in ${gmail.account_email} go straight into your transactions. Change their categories there any time.`
                   : address?.last_received_at
                     ? "New bank alerts you forward will show up here."
                     : "Connect Gmail in the Assistant, or forward your bank alert emails to Finora, and they'll show up here, ready to add."

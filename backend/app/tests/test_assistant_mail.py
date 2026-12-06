@@ -324,9 +324,12 @@ async def test_sync_imports_bank_alerts_without_ai(auth_client, configured, monk
     # Alerts never reach the AI; the login email is a bank email but not a transaction
     assert sorted(triaged) == ["Login notification", "Lunch?"]
 
-    review = (await auth_client.get("/api/v1/imports/")).json()
-    assert {(r["bank"], r["type"], r["amount"], r["source"]) for r in review} == {
-        ("GTBank", "expense", 4500.0, "gmail"), ("Access Bank", "income", 350000.0, "gmail"),
+    # Added to the transactions straight away, nothing left to review
+    assert (await auth_client.get("/api/v1/imports/")).json() == []
+    txs = (await auth_client.get("/api/v1/transactions/")).json()
+    assert {(t["type"], t["amount"], t["category"], t["notes"]) for t in txs} == {
+        ("expense", 4500.0, "Transport", "TRF/BOLT TECHNOLOGY/LAGOS"),
+        ("income", 350000.0, "Salary", "OCT SALARY - ACME LTD"),
     }
     async with async_session_maker() as db:
         gt = (await db.execute(select(EmailMessage).where(EmailMessage.gmail_id == "a1"))).scalar_one()
@@ -336,7 +339,7 @@ async def test_sync_imports_bank_alerts_without_ai(auth_client, configured, monk
     # The same alert again (say, a second copy) doesn't make a second transaction
     inbox["a4"] = html_raw("a4", "GeNS <GeNS@gtbank.com>", "GeNS Transaction Alert [Debit: NGN4,500.00]", GTBANK_HTML)
     assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["transactions"] == 0
-    assert len((await auth_client.get("/api/v1/imports/")).json()) == 2
+    assert len((await auth_client.get("/api/v1/transactions/")).json()) == 2
 
 
 async def test_bank_emails_synced_earlier_are_read_once(auth_client, configured, monkeypatch):
@@ -386,7 +389,7 @@ async def test_briefing_leaves_out_alerts_and_points_to_review(auth_client, conf
     await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")
     res = (await auth_client.post("/api/v1/assistant/briefing")).json()
     assert seen == []
-    assert res["content"] == "Morning.\n\n1 bank transaction from your email is waiting in Transactions, To review."
+    assert res["content"] == "Morning.\n\n1 bank transaction from your email was added to Transactions since yesterday."
 
 
 async def test_alerts_read_by_the_old_reader_are_read_again(auth_client, configured, monkeypatch):
