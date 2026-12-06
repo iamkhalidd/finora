@@ -2,7 +2,7 @@ import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 
 import { TRANSFER } from "@/lib/categories";
 import { toLocalISO } from "@/lib/format";
 import { estimatePnl, normalizePair } from "@/lib/trading";
-import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, Budget, Chat, ChatItem, ConnectedAccount, ImportedTransaction, MoneyItem, MoneyOverview, Subscription, Trade, Transaction, UpcomingMoney } from "@/lib/types";
+import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, CalendarDays, CalendarEvent, Budget, Chat, ChatItem, ConnectedAccount, ImportedTransaction, MoneyItem, MoneyOverview, Subscription, Trade, Transaction, UpcomingMoney } from "@/lib/types";
 import { DEMO_DATA } from "./mode";
 import { seedDemo, type DemoState, type StoredImport } from "./seed";
 
@@ -378,6 +378,27 @@ function route(method: string, path: string, params: Record<string, string>, bod
       chat.messages = chat.messages.map((m) => (m.action ? { ...m, action: a.actions.find((x) => x.id === m.action!.id) ?? m.action } : m));
       return chat;
     }
+    if (seg[1] === "calendar") {
+      const day = (offset: number, hhmm: string) => `${toLocalISO(new Date(Date.now() + offset * 86400000)).slice(0, 10)}T${hhmm}:00`;
+      const ev = (title: string, offset: number, from: string, to: string, extra: Partial<CalendarEvent> = {}): CalendarEvent => ({
+        title, start: day(offset, from), end: day(offset, to), all_day: false, location: null, attendees: 0, meet_link: null, link: null, ...extra,
+      });
+      const today = toLocalISO(new Date()).slice(0, 10);
+      const tomorrow = toLocalISO(new Date(Date.now() + 86400000)).slice(0, 10);
+      return {
+        status: "ready", message: null,
+        days: [
+          { date: today, events: [
+            ev("Team standup", 0, "09:00", "09:30", { attendees: 6, meet_link: "https://meet.google.com/" }),
+            ev("Lunch with Kemi", 0, "13:00", "14:00", { location: "Bukka Hut, Lekki" }),
+            ev("Gym", 0, "18:30", "19:30"),
+          ] },
+          { date: tomorrow, events: [
+            ev("Rent review meeting", 1, "11:00", "12:00", { location: "Landmark Realty office", attendees: 2 }),
+          ] },
+        ],
+      } satisfies CalendarDays;
+    }
     if (seg[1] === "money") {
       const hidden = (a.moneyHidden ??= []);
       if (seg[3] === "dismiss") {
@@ -591,7 +612,15 @@ function seedAssistant(newId: () => number): NonNullable<DemoState["assistant"]>
         ...action("email.send", "Reply to Tolu Adeyemi: Concert refund", "proposed", 25),
         payload: { to: "tolu@example.com", subject: "Concert refund", body: "Hi Tolu,\n\nYes, the ₦50,000 refund arrived this morning. Thanks for sorting it out so quickly.\n\nBest,\nAda" },
       },
-      action("calendar.create", "Add “Landlord: rent review” on Friday at 4 pm", "proposed", 90),
+      {
+        ...action("calendar.create", "Add to calendar: Rent review with Landmark Realty (Fri, 16:00–17:00)", "proposed", 90),
+        payload: (() => {
+          const friday = new Date();
+          friday.setDate(friday.getDate() + ((5 - friday.getDay() + 7) % 7 || 7));
+          const day = toLocalISO(friday).slice(0, 10);
+          return { title: "Rent review with Landmark Realty", start: `${day}T16:00:00`, end: `${day}T17:00:00`, all_day: false, location: "Landmark Realty office" };
+        })(),
+      },
       action("note", "Morning briefing: 14 new emails, 3 need a reply, 1 bill due Thursday", "executed", 300),
       action("note", "Filed 9 newsletters under Later", "executed", 310),
     ],

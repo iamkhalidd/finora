@@ -105,7 +105,7 @@ async def test_reject_does_not_run(auth_client):
 
 async def test_unknown_kind_fails_safely(auth_client, monkeypatch):
     monkeypatch.setattr(settings, "REDIS_URL", "")
-    action_id = await _propose(kind="calendar.create", summary="Book a call")
+    action_id = await _propose(kind="smart_home.unlock", summary="Unlock the door")
     res = await auth_client.post(f"/api/v1/assistant/actions/{action_id}/approve")
     assert res.json()["status"] == "failed"
     assert "No executor" in res.json()["error"]

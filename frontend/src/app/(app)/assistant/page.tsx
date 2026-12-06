@@ -12,12 +12,13 @@ import {
 import { errorMessage } from "@/lib/format";
 import type { AssistantEmail, ConnectedAccount } from "@/lib/types";
 import ActionRow from "@/components/assistant/ActionRow";
+import CalendarSection from "@/components/assistant/CalendarSection";
 import MoneySection from "@/components/assistant/MoneySection";
 import RichText from "@/components/assistant/RichText";
 import { ago } from "@/components/assistant/time";
 
 const GMAIL_NOTICE: Record<string, { text: string; ok: boolean }> = {
-  connected: { text: "Gmail connected. The first sync can take a minute.", ok: true },
+  connected: { text: "Google connected. The first sync can take a minute.", ok: true },
   cancelled: { text: "Gmail wasn't connected: you cancelled on Google's screen.", ok: false },
   missing_access: { text: "Gmail wasn't connected: tick the box that lets Finora read your email, then try again.", ok: false },
   error: { text: "Something went wrong connecting Gmail. Try again.", ok: false },
@@ -290,6 +291,8 @@ export default function AssistantPage() {
             </div>
           </section>
         )}
+
+        {hasAccount && <CalendarSection />}
 
         {waiting.length > 0 && (
           <section className="flex flex-col gap-2">

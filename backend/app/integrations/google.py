@@ -20,6 +20,8 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
+CALENDAR = "https://www.googleapis.com/calendar/v3"
+CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 
 SCOPES = [
     "openid",
@@ -27,6 +29,8 @@ SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
     # Drafts and sending. Sending only ever happens after the user approves it.
     "https://www.googleapis.com/auth/gmail.compose",
+    # Read events, and add the ones the user approves
+    CALENDAR_SCOPE,
 ]
 STATE_MINUTES = 10
 BODY_LIMIT = 4000
@@ -38,6 +42,10 @@ class GoogleError(RuntimeError):
 
 class ReconnectNeeded(GoogleError):
     """The refresh token was revoked or expired (testing-mode apps: every 7 days)."""
+
+
+class CalendarAccessNeeded(GoogleError):
+    """The account was connected before calendar access was asked for (or it was unticked)."""
 
 
 class RateLimited(GoogleError):
@@ -289,3 +297,72 @@ async def send_message(account: ConnectedAccount, raw: str, thread_id: Optional[
     if thread_id:
         body["threadId"] = thread_id
     return await _gmail(account, "POST", "/messages/send", json=body)
+
+
+# --- Calendar ---------------------------------------------------------------
+
+def has_calendar(account: ConnectedAccount) -> bool:
+    return CALENDAR_SCOPE in (account.scopes or [])
+
+
+async def _calendar(account: ConnectedAccount, method: str, path: str, **kwargs) -> dict:
+    if not has_calendar(account):
+        raise CalendarAccessNeeded("Reconnect Google to let Finora see your calendar")
+    token = await access_token(account)
+    async with httpx.AsyncClient(timeout=30) as client:
+        res = await client.request(method, f"{CALENDAR}{path}", headers={"Authorization": f"Bearer {token}"}, **kwargs)
+    if res.status_code == 401:
+        raise ReconnectNeeded("Google access was revoked. Reconnect Google to continue")
+    if res.status_code == 403 and ("accessNotConfigured" in res.text or "SERVICE_DISABLED" in res.text):
+        raise GoogleError("The Google Calendar API isn't turned on for Finora's Google project yet")
+    if res.status_code == 403 and "insufficient" in res.text.lower():
+        raise CalendarAccessNeeded("Reconnect Google to let Finora see your calendar")
+    if _rate_limited(res):
+        raise RateLimited("Google Calendar is busy. Try again in a minute")
+    if res.status_code >= 400:
+        raise GoogleError(f"Calendar error {res.status_code}: {res.text[:200]}")
+    return res.json() if res.content else {}
+
+
+def _when(value: dict) -> tuple[Optional[datetime], bool]:
+    """A Calendar start/end: (aware datetime, all_day). All-day dates come back at midnight UTC."""
+    if value.get("dateTime"):
+        return datetime.fromisoformat(value["dateTime"].replace("Z", "+00:00")), False
+    if value.get("date"):
+        return datetime.fromisoformat(value["date"] + "T00:00:00+00:00"), True
+    return None, False
+
+
+def parse_event(raw: dict) -> dict:
+    start, all_day = _when(raw.get("start") or {})
+    end, _ = _when(raw.get("end") or {})
+    me = next((a for a in raw.get("attendees") or [] if a.get("self")), None)
+    return {
+        "id": raw.get("id"),
+        "title": (raw.get("summary") or "(no title)")[:200],
+        "start": start,
+        "end": end,
+        "all_day": all_day,
+        "location": (raw.get("location") or "")[:200] or None,
+        "description": re.sub(r"\s+", " ", _html_to_text(raw.get("description") or "")).strip()[:500] or None,
+        "organizer": ((raw.get("organizer") or {}).get("email") or "").lower() or None,
+        "attendees": len(raw.get("attendees") or []),
+        "response": me.get("responseStatus") if me else None,  # accepted | declined | tentative | needsAction
+        "meet_link": raw.get("hangoutLink"),
+        "link": raw.get("htmlLink"),
+    }
+
+
+async def list_events(account: ConnectedAccount, start: datetime, end: datetime, limit: int = 50) -> list[dict]:
+    """Events on the primary calendar between two aware datetimes, repeats expanded, in order."""
+    data = await _calendar(account, "GET", "/calendars/primary/events", params={
+        "timeMin": start.isoformat(), "timeMax": end.isoformat(), "singleEvents": "true",
+        "orderBy": "startTime", "maxResults": str(min(250, limit)),
+    })
+    events = [parse_event(e) for e in data.get("items", []) if e.get("status") != "cancelled"]
+    return [e for e in events if e["start"] is not None]
+
+
+async def create_event(account: ConnectedAccount, event: dict) -> dict:
+    """Add an event to the user's own calendar. No guests are invited."""
+    return await _calendar(account, "POST", "/calendars/primary/events", json=event)

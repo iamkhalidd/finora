@@ -230,3 +230,26 @@ class MoneyOverview(BaseModel):
     subscriptions: List[SubscriptionOut]
     monthly_total: float           # naira subscriptions, per month
     receipts: List[MoneyItemOut]
+
+
+class CalendarEventOut(BaseModel):
+    title: str
+    start: datetime                 # local time
+    end: Optional[datetime] = None
+    all_day: bool = False
+    location: Optional[str] = None
+    attendees: int = 0
+    meet_link: Optional[str] = None
+    link: Optional[str] = None
+
+
+class CalendarDayOut(BaseModel):
+    date: date
+    events: List[CalendarEventOut]
+
+
+class CalendarOut(BaseModel):
+    # ready | needs_access (connected before calendar was asked for) | no_account | error
+    status: str
+    message: Optional[str] = None
+    days: List[CalendarDayOut] = []

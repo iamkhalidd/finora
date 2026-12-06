@@ -134,6 +134,23 @@ export interface AssistantAction {
   executed_at: string | null;
 }
 
+export interface CalendarEvent {
+  title: string;
+  start: string; // local time, no zone
+  end: string | null;
+  all_day: boolean;
+  location: string | null;
+  attendees: number;
+  meet_link: string | null;
+  link: string | null;
+}
+
+export interface CalendarDays {
+  status: "ready" | "needs_access" | "no_account" | "error";
+  message: string | null;
+  days: { date: string; events: CalendarEvent[] }[];
+}
+
 export interface ConnectedAccount {
   id: number;
   provider: string;

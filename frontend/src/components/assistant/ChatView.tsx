@@ -27,8 +27,13 @@ function replyToSpeak(chat: Chat) {
   const lastUser = chat.messages.map((m) => m.role).lastIndexOf("user");
   const turn = chat.messages.slice(lastUser + 1);
   const said = turn.filter((m) => m.role === "assistant").map((m) => m.content).join(" ");
-  const drafted = turn.some((m) => m.role === "action");
-  return [said, drafted && "There's a draft below. Check it and tap Approve to send it."].filter(Boolean).join(" ");
+  const actions = turn.filter((m) => m.role === "action").map((m) => m.action?.kind);
+  const note = actions.includes("email.send")
+    ? "There's a draft below. Check it and tap Send to send it."
+    : actions.includes("calendar.create")
+      ? "There's an event below. Tap Add to calendar to save it."
+      : "";
+  return [said, note].filter(Boolean).join(" ");
 }
 
 function AssistantAvatar() {

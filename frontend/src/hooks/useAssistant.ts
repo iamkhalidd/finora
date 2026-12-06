@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import type {
-  AssistantAction, AssistantEmail, AssistantSettings, AssistantStatus, Briefing, Chat, ChatSummary, ConnectedAccount,
+  AssistantAction, AssistantEmail, CalendarDays, AssistantSettings, AssistantStatus, Briefing, Chat, ChatSummary, ConnectedAccount,
   FollowUp, MoneyItem, MoneyOverview,
 } from "@/lib/types";
 
@@ -47,6 +47,14 @@ export function useFollowUps() {
   return useQuery({
     queryKey: ["assistant", "follow-ups"],
     queryFn: async () => (await api.get<FollowUp[]>("/assistant/follow-ups")).data,
+  });
+}
+
+export function useCalendarDays() {
+  return useQuery({
+    queryKey: ["assistant", "calendar"],
+    queryFn: async () => (await api.get<CalendarDays>("/assistant/calendar")).data,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -118,7 +126,7 @@ export function useAssistantMutations() {
   });
   const approve = useMutation({
     mutationFn: async (id: number) => (await api.post<AssistantAction>(`/assistant/actions/${id}/approve`)).data,
-    onSuccess: () => refresh("actions", "inbox", "follow-ups", "chat"),
+    onSuccess: () => refresh("actions", "inbox", "follow-ups", "chat", "calendar"),
   });
   const reject = useMutation({
     mutationFn: async (id: number) => (await api.post<AssistantAction>(`/assistant/actions/${id}/reject`)).data,

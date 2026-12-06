@@ -7,7 +7,7 @@ from sqlalchemy import and_, delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import get_current_user
 from app.core import actions as action_log
-from app.core import agent, mail, money
+from app.core import agent, mail, money, schedule
 from app.core.config import settings
 from app.core.crypto import encryption_configured
 from app.core.queue import enqueue, redis_configured, worker_heartbeat
@@ -18,7 +18,7 @@ from app.models.assistant import (
 )
 from app.models.user import User
 from app.schemas.assistant import (
-    ActionEdit, AssistantActionOut, AssistantSettingsOut, AssistantSettingsUpdate, AssistantStatus,
+    ActionEdit, AssistantActionOut, CalendarOut, AssistantSettingsOut, AssistantSettingsUpdate, AssistantStatus,
     BriefingOut, ChatMessageIn, ChatOut, ChatSummaryOut, ConnectedAccountOut, DraftRequest, EmailOut,
     FollowUpOut, MoneyItemOut, MoneyOverview, SyncResult,
 )
@@ -308,6 +308,32 @@ async def money_dismiss(item_id: int, db: AsyncSession = Depends(get_db), user: 
     if item is None:
         raise HTTPException(status_code=404, detail="Not found")
     return money.item_dict(item)
+
+
+@router.get("/calendar", response_model=CalendarOut)
+async def calendar_days(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Today's and tomorrow's events, read live from Google Calendar."""
+    prefs = await mail.settings_for(db, user.id)
+    today = mail.local_now(prefs).date()
+    has_google = (await db.execute(select(ConnectedAccount.id).where(and_(
+        ConnectedAccount.user_id == user.id, ConnectedAccount.provider == "google",
+    )).limit(1))).scalar_one_or_none()
+    if has_google is None:
+        return CalendarOut(status="no_account")
+    try:
+        found = await schedule.events(db, user.id, prefs.timezone, today, today + timedelta(days=1))
+    except google.CalendarAccessNeeded as exc:
+        return CalendarOut(status="needs_access", message=str(exc))
+    except google.GoogleError as exc:
+        return CalendarOut(status="error", message=str(exc)[:200])
+    days = [today, today + timedelta(days=1)]
+    return CalendarOut(status="ready", days=[
+        {"date": d, "events": [e for e in found if e["start"].date() <= d and (
+            # an all-day or multi-day event shows on each day it covers
+            (e["end"] or e["start"]) > datetime.combine(d, datetime.min.time()) or e["start"].date() == d
+        )]}
+        for d in days
+    ])
 
 
 @router.get("/briefing", response_model=Optional[BriefingOut])

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import actions as action_log
-from app.core import alerts, bank_import, money
+from app.core import alerts, bank_import, money, schedule
 from app.integrations import deepseek, google
 from app.models.email_import import ImportedTransaction
 from app.models.assistant import (
@@ -248,6 +248,15 @@ async def make_briefing(db: AsyncSession, user: User, prefs: AssistantSettings) 
         s = "" if added == 1 else "s"
         content = f"{content.rstrip()}\n\n{added} bank transaction{s} from your email {'was' if added == 1 else 'were'} added to Transactions since yesterday."
     today = local_now(prefs).date()
+    try:
+        day = schedule.briefing_lines(await schedule.events(db, user.id, prefs.timezone, today, today))
+    except google.GoogleError as exc:  # no calendar access (yet), or Google is down: brief without it
+        log.info("no calendar for the briefing: %s", exc)
+        day = None
+    if day:
+        content = f"{content.rstrip()}\n\nToday's calendar:\n" + "\n".join(f"- {line}" for line in day)
+    elif day is not None:
+        content = f"{content.rstrip()}\n\nNothing on your calendar today."
     soon = money.briefing_lines(await money.upcoming(db, user.id, today), today)
     if soon:
         content = f"{content.rstrip()}\n\nMoney coming up:\n" + "\n".join(f"- {line}" for line in soon)
