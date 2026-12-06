@@ -191,7 +191,7 @@ export interface MoneyItem {
   due_on: string | null;
   recurring: "weekly" | "monthly" | "yearly" | null;
   transaction_id: number | null;
-  status: "open" | "matched" | "dismissed";
+  status: "open" | "matched" | "dismissed" | "duplicate";
   email_id: number;
 }
 

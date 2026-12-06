@@ -148,5 +148,5 @@ class MoneyItem(Base):
     recurring = Column(String(8), nullable=True)            # weekly | monthly | yearly
     renews_on = Column(Date, nullable=True)                 # next charge, when the email says so
     transaction_id = Column(Integer, ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
-    status = Column(String(12), nullable=False, default="open")  # open | matched | dismissed
+    status = Column(String(12), nullable=False, default="open")  # open | matched | dismissed | duplicate
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

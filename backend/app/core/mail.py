@@ -376,5 +376,6 @@ async def read_old_receipts(db: AsyncSession, account: ConnectedAccount, days: i
     except google.RateLimited:
         log.info("Gmail rate limit while reading old receipts for account %s; read %s", account.id, read)
     await db.flush()
+    await money.mark_duplicates(db, account.user_id)
     matched = await money.match_receipts(db, account.user_id)
     return {"found": len(ids), "read": read, "matched": matched}

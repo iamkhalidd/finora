@@ -192,3 +192,39 @@ async def test_reading_old_receipts_once(auth_client, configured, monkeypatch):
     # Running it again reads nothing new
     res = (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/read-old-receipts")).json()
     assert res["read"] == 0 and len(read) == 2
+
+
+async def test_two_emails_about_one_payment_show_once(auth_client):
+    async with async_session_maker() as db:
+        user = (await db.execute(select(User))).scalar_one()
+        account = ConnectedAccount(user_id=user.id, provider="google", account_email="a@x.com", scopes=[])
+        db.add(account)
+        await db.flush()
+        emails = [EmailMessage(user_id=user.id, account_id=account.id, gmail_id=f"g{i}", thread_id=f"t{i}",
+                               received_at=datetime(2026, 10, 16, 11), category="receipt") for i in range(4)]
+        db.add_all(emails)
+        await db.flush()
+        day = date(2026, 10, 16)
+        receipt = MoneyItem(user_id=user.id, email_id=emails[0].id, kind="receipt", merchant="Apple", amount=1300.0,
+                            currency="NGN", items="iCloud+ 50 GB", paid_on=day, status="open")
+        confirmed = MoneyItem(user_id=user.id, email_id=emails[1].id, kind="receipt", merchant="apple ", amount=1300.0,
+                              currency="NGN", paid_on=day, recurring="monthly", renews_on=date(2026, 11, 17), status="open")
+        # Same shop and amount on another day is a different payment
+        later = MoneyItem(user_id=user.id, email_id=emails[2].id, kind="receipt", merchant="Apple", amount=1300.0,
+                          currency="NGN", paid_on=date(2026, 11, 17), status="open")
+        other = MoneyItem(user_id=user.id, email_id=emails[3].id, kind="receipt", merchant="Chowdeck", amount=1300.0,
+                          currency="NGN", paid_on=day, status="open")
+        db.add_all([receipt, confirmed, later, other])
+        await db.flush()
+        assert await money.mark_duplicates(db, user.id) == 1
+        assert confirmed.status == "duplicate"
+        # The one kept learns that it renews
+        assert (receipt.recurring, receipt.renews_on, receipt.items) == ("monthly", date(2026, 11, 17), "iCloud+ 50 GB")
+        assert await money.mark_duplicates(db, user.id) == 0
+        await db.commit()
+
+    overview = (await auth_client.get("/api/v1/assistant/money")).json()
+    assert sorted((r["merchant"], r["paid_on"]) for r in overview["receipts"]) == [
+        ("Apple", "2026-10-16"), ("Apple", "2026-11-17"), ("Chowdeck", "2026-10-16"),
+    ]
+    assert [s["merchant"] for s in overview["subscriptions"]] == ["Apple"]

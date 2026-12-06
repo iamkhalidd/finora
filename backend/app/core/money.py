@@ -26,6 +26,7 @@ FALLBACK = {"Others"}               # categories a matched receipt may replace
 PERIOD_DAYS = {"weekly": 7, "monthly": 30, "yearly": 365}
 PER_MONTH = {"weekly": 52 / 12, "monthly": 1.0, "yearly": 1 / 12}
 WAT = timedelta(hours=1)
+SHOWN = ("open", "matched")  # not dismissed, and not a second email about the same payment
 
 
 def _as_date(value: Optional[str]) -> Optional[date]:
@@ -134,9 +135,44 @@ async def match_receipts(db: AsyncSession, user_id: int) -> int:
     return matched
 
 
+def _same_payment(a: MoneyItem, b: MoneyItem) -> bool:
+    """Two emails about one payment (a receipt and a "subscription confirmed", say):
+    same kind, merchant, amount and currency on the same day."""
+    return (
+        a.kind == b.kind and bool(_key(a)) and _key(a) == _key(b)
+        and a.amount is not None and b.amount is not None and abs(a.amount - b.amount) < 0.01
+        and (a.currency or "NGN") == (b.currency or "NGN")
+        and (a.paid_on or a.due_on) is not None and (a.paid_on or a.due_on) == (b.paid_on or b.due_on)
+    )
+
+
+async def mark_duplicates(db: AsyncSession, user_id: int) -> int:
+    """Keep one item per payment. The matched one (else the first read) stays; the others
+    are marked "duplicate" and hand over what they know about renewals."""
+    rows = (await db.execute(select(MoneyItem).where(and_(
+        MoneyItem.user_id == user_id, MoneyItem.status.in_(SHOWN), MoneyItem.kind.in_(MONEY_CATEGORIES),
+    )))).scalars().all()
+    rows = sorted(rows, key=lambda r: (r.status != "matched", r.id))
+    kept: list[MoneyItem] = []
+    marked = 0
+    for row in rows:
+        keeper = next((k for k in kept if _same_payment(k, row)), None)
+        if keeper is None:
+            kept.append(row)
+            continue
+        keeper.recurring = keeper.recurring or row.recurring
+        keeper.renews_on = keeper.renews_on or row.renews_on
+        keeper.items = keeper.items or row.items
+        row.status = "duplicate"
+        marked += 1
+    await db.flush()
+    return marked
+
+
 async def process(db: AsyncSession, user_id: int) -> dict:
     """Run after each sync: read new receipts and bills, then match them."""
     read = await read_pending(db, user_id)
+    await mark_duplicates(db, user_id)
     matched = await match_receipts(db, user_id)
     return {"read": read, "matched": matched}
 
@@ -179,7 +215,7 @@ def _key(item: MoneyItem) -> str:
 async def subscriptions(db: AsyncSession, user_id: int, today: date) -> list[dict]:
     rows = (await db.execute(select(MoneyItem).where(and_(
         MoneyItem.user_id == user_id, MoneyItem.recurring.is_not(None),
-        MoneyItem.kind.in_(MONEY_CATEGORIES), MoneyItem.status != "dismissed",
+        MoneyItem.kind.in_(MONEY_CATEGORIES), MoneyItem.status.in_(SHOWN),
     )).order_by(MoneyItem.created_at))).scalars().all()
     latest: dict[str, MoneyItem] = {}
     for row in rows:
@@ -208,7 +244,7 @@ async def upcoming(db: AsyncSession, user_id: int, today: date, days: int = 7) -
 
 async def recent_receipts(db: AsyncSession, user_id: int, limit: int = 10) -> list[dict]:
     rows = (await db.execute(select(MoneyItem).where(and_(
-        MoneyItem.user_id == user_id, MoneyItem.kind == "receipt", MoneyItem.status != "dismissed",
+        MoneyItem.user_id == user_id, MoneyItem.kind == "receipt", MoneyItem.status.in_(SHOWN),
     )).order_by(MoneyItem.paid_on.desc().nulls_last(), MoneyItem.id.desc()).limit(limit))).scalars().all()
     return [item_dict(r) for r in rows]
 
