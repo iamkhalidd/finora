@@ -183,6 +183,20 @@ async def sync_now(account_id: int, db: AsyncSession = Depends(get_db), user: Us
     return SyncResult(queued=False, **result)
 
 
+@router.post("/accounts/{account_id}/read-old-receipts")
+async def read_old_receipts(account_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Read receipts and bills from the last 60 days once (the sync only keeps two weeks)."""
+    account = await _own_account(db, user, account_id)
+    if not deepseek.llm_configured():
+        raise HTTPException(status_code=503, detail="The AI key isn't set on the server yet")
+    if await _queue_or_none("read_old_receipts", account.id):
+        return {"queued": True}
+    try:
+        return {"queued": False, **await mail.read_old_receipts(db, account)}
+    except google.GoogleError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)[:200])
+
+
 @router.get("/google/connect")
 async def google_connect(user: User = Depends(get_current_user)):
     if not google.google_configured():

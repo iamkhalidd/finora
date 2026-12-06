@@ -15,7 +15,7 @@ from app.core import alerts, bank_import, money
 from app.integrations import deepseek, google
 from app.models.email_import import ImportedTransaction
 from app.models.assistant import (
-    AssistantAction, AssistantBriefing, AssistantSettings, ConnectedAccount, EmailMessage,
+    AssistantAction, AssistantBriefing, AssistantSettings, ConnectedAccount, EmailMessage, MoneyItem,
 )
 from app.models.user import User
 
@@ -323,3 +323,57 @@ async def _send(db: AsyncSession, action: AssistantAction) -> dict:
     if original is not None and original.user_id == action.user_id:
         original.done = True
     return {"gmail_id": sent.get("id")}
+
+
+# Receipts, invoices, renewals and bills, wherever Gmail filed them (promotions included:
+# shop receipts often land there). Bank emails are left out: alerts have their own reader.
+OLD_RECEIPTS_QUERY = (
+    '(receipt OR invoice OR "payment successful" OR "payment receipt" OR "order confirmed" OR '
+    '"order confirmation" OR renews OR renewal OR subscription OR "amount due" OR "due date" OR repayment) '
+    "-in:spam -in:trash -in:draft"
+)
+OLD_RECEIPTS_LIMIT = 40
+
+
+async def read_old_receipts(db: AsyncSession, account: ConnectedAccount, days: int = 60) -> dict:
+    """One-off: find receipt and bill emails from the last `days` days that the sync never
+    stored, read them for money and match them to transactions. Safe to run again: emails
+    already read are skipped."""
+    prefs = await settings_for(db, account.user_id)
+    ids = await google.list_message_ids(account, f"newer_than:{days}d {OLD_RECEIPTS_QUERY}", OLD_RECEIPTS_LIMIT)
+    rows = {r.gmail_id: r for r in (await db.execute(select(EmailMessage).where(and_(
+        EmailMessage.account_id == account.id, EmailMessage.gmail_id.in_(ids),
+    )))).scalars()}
+    read_ids = set((await db.execute(select(MoneyItem.email_id).where(MoneyItem.user_id == account.user_id))).scalars())
+    fetched = read = 0
+    try:
+        for gmail_id in ids[:OLD_RECEIPTS_LIMIT]:
+            row = rows.get(gmail_id)
+            if row is None:
+                if fetched:
+                    await asyncio.sleep(FETCH_PAUSE)
+                parsed = google.parse_message(await google.get_message(account, gmail_id))
+                fetched += 1
+                if parsed["is_sent"] or is_excluded(parsed, prefs) or bank_import.bank_sender(parsed["from_addr"] or ""):
+                    continue
+                # Old mail: kept out of the inbox lists and the triage queue
+                row = EmailMessage(user_id=account.user_id, account_id=account.id, done=True,
+                                   triaged_at=datetime.utcnow(), priority="low", **parsed)
+                db.add(row)
+                await db.flush()
+            if row.id in read_ids or row.is_sent or row.category == "bank_alert":
+                continue
+            try:
+                item = await money.read_one(db, row)
+            except deepseek.LLMError as exc:
+                log.warning("couldn't read money from email %s: %s", row.id, exc)
+                continue
+            read_ids.add(row.id)
+            read += 1
+            if row.category is None:
+                row.category = item.kind if item.kind in money.MONEY_CATEGORIES else "notification"
+    except google.RateLimited:
+        log.info("Gmail rate limit while reading old receipts for account %s; read %s", account.id, read)
+    await db.flush()
+    matched = await money.match_receipts(db, account.user_id)
+    return {"found": len(ids), "read": read, "matched": matched}

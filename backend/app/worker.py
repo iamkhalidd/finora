@@ -46,6 +46,16 @@ async def sync_account(ctx, account_id: int) -> dict:
         return result
 
 
+async def read_old_receipts(ctx, account_id: int) -> dict:
+    async with async_session_maker() as db:
+        account = await db.get(ConnectedAccount, account_id)
+        if account is None:
+            return {"error": "missing"}
+        result = await mail.read_old_receipts(db, account)
+        await db.commit()
+        return result
+
+
 async def _enabled_users(db) -> list[AssistantSettings]:
     return list((await db.execute(select(AssistantSettings).where(AssistantSettings.enabled.is_(True)))).scalars())
 
@@ -104,7 +114,7 @@ async def startup(ctx) -> None:
 
 
 class WorkerSettings:
-    functions = [execute_action, sync_account]
+    functions = [execute_action, sync_account, read_old_receipts]
     cron_jobs = [
         cron(heartbeat, second=0),  # every minute
         cron(sync_all, minute={0, 15, 30, 45}, timeout=600),

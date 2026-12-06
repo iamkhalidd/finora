@@ -39,6 +39,25 @@ def _email_day(e: EmailMessage) -> date:
     return (e.received_at + WAT).date()
 
 
+async def read_one(db: AsyncSession, e: EmailMessage) -> MoneyItem:
+    """Read one email into a MoneyItem (kind "none" when it holds no payment)."""
+    data = await deepseek.read_money({
+        "from_name": e.from_name, "from_addr": e.from_addr, "subject": e.subject,
+        "received_at": e.received_at, "body_excerpt": e.body_excerpt, "snippet": e.snippet,
+    })
+    paid_on = _as_date(data["paid_on"])
+    if data["kind"] == "receipt" and paid_on is None:
+        paid_on = _email_day(e)
+    item = MoneyItem(
+        user_id=e.user_id, email_id=e.id, kind=data["kind"], merchant=data["merchant"],
+        amount=data["amount"], currency=data["currency"], items=data["items"], paid_on=paid_on,
+        due_on=_as_date(data["due_on"]), recurring=data["recurring"], renews_on=_as_date(data["renews_on"]),
+        status="open",
+    )
+    db.add(item)
+    return item
+
+
 async def read_pending(db: AsyncSession, user_id: int) -> int:
     """Read receipt and bill emails that haven't been read yet. Returns how many were read."""
     if not deepseek.llm_configured():
@@ -53,22 +72,10 @@ async def read_pending(db: AsyncSession, user_id: int) -> int:
     done = 0
     for e in emails:
         try:
-            data = await deepseek.read_money({
-                "from_name": e.from_name, "from_addr": e.from_addr, "subject": e.subject,
-                "received_at": e.received_at, "body_excerpt": e.body_excerpt, "snippet": e.snippet,
-            })
+            await read_one(db, e)
         except deepseek.LLMError as exc:
             log.warning("couldn't read money from email %s: %s", e.id, exc)
             continue
-        paid_on = _as_date(data["paid_on"])
-        if data["kind"] == "receipt" and paid_on is None:
-            paid_on = _email_day(e)
-        db.add(MoneyItem(
-            user_id=user_id, email_id=e.id, kind=data["kind"], merchant=data["merchant"],
-            amount=data["amount"], currency=data["currency"], items=data["items"], paid_on=paid_on,
-            due_on=_as_date(data["due_on"]), recurring=data["recurring"], renews_on=_as_date(data["renews_on"]),
-            status="open",
-        ))
         done += 1
     await db.flush()
     return done

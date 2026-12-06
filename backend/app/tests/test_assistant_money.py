@@ -140,3 +140,55 @@ def test_briefing_lines():
         "Netflix renews today: ₦4,400.",
         "Spotify renews on Tue 08 Dec: USD 5.00.",
     ]
+
+
+async def test_reading_old_receipts_once(auth_client, configured, monkeypatch):
+    account_id = await _connect(auth_client, monkeypatch)
+    inbox = {
+        "o1": gmail_raw("o1", "o1", "Apple <no_reply@email.apple.com>", "Your receipt from Apple.",
+                        "iCloud+ 1,300", minutes_ago=40 * 24 * 60),
+        "o2": gmail_raw("o2", "o2", "Trove <hello@troveapp.co>", "IPO subscription update", "Allocation news",
+                        minutes_ago=10 * 24 * 60),
+        "o3": gmail_raw("o3", "o3", "GTBank <noreply@gtbank.com>", "Loan Repayment", "Your loan is repaid",
+                        minutes_ago=2 * 24 * 60),
+    }
+    queries, read = [], []
+
+    async def fake_list(account, query, limit):
+        queries.append(query)
+        return list(inbox)
+
+    async def fake_get(account, gid):
+        return inbox[gid]
+
+    async def fake_read(email):
+        read.append(email["subject"])
+        base = {"merchant": None, "amount": None, "currency": "NGN", "items": None, "paid_on": None,
+                "due_on": None, "recurring": None, "renews_on": None, "kind": "none"}
+        if "Apple" in email["subject"]:
+            today = date.today()
+            return {**base, "kind": "receipt", "merchant": "Apple", "amount": 1300.0, "recurring": "monthly",
+                    "paid_on": (today - timedelta(days=40)).isoformat(),
+                    "renews_on": (today - timedelta(days=9)).isoformat()}
+        return base
+
+    monkeypatch.setattr(google, "list_message_ids", fake_list)
+    monkeypatch.setattr(google, "get_message", fake_get)
+    monkeypatch.setattr(deepseek, "read_money", fake_read)
+
+    res = (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/read-old-receipts")).json()
+    assert res == {"queued": False, "found": 3, "read": 2, "matched": 0}
+    assert queries[0].startswith("newer_than:60d ")
+    assert sorted(read) == ["IPO subscription update", "Your receipt from Apple."]  # never the bank email
+
+    subs = (await auth_client.get("/api/v1/assistant/money")).json()["subscriptions"]
+    assert [(s["merchant"], s["next_charge"]) for s in subs] == [
+        ("Apple", money.next_charge(MoneyItem(recurring="monthly", renews_on=date.today() - timedelta(days=9)), date.today()).isoformat()),
+    ]
+    # Old mail stays out of the inbox lists and isn't triaged
+    assert (await auth_client.get("/api/v1/assistant/inbox", params={"view": "important"})).json() == []
+    assert (await auth_client.get("/api/v1/assistant/inbox")).json() == []
+
+    # Running it again reads nothing new
+    res = (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/read-old-receipts")).json()
+    assert res["read"] == 0 and len(read) == 2
