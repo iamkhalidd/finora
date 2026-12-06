@@ -10,7 +10,8 @@ import { isDemo } from "@/lib/demo/mode";
 import { getAccessToken } from "@/lib/auth";
 
 // Form screens get the full height (their save button sits at the bottom)
-const FULL_SCREEN = [/\/new$/, /\/edit$/, /^\/transactions\/\d+$/];
+// The assistant chat lays itself out over the whole screen, keyboard included
+const FULL_SCREEN = [/\/new$/, /\/edit$/, /^\/transactions\/\d+$/, /^\/assistant\/chat/];
 // Dashboards and lists use the full desktop width; forms and settings stay one readable column
 const WIDE = [/^\/dashboard$/, /^\/transactions$/, /^\/imports$/, /^\/budgets$/, /^\/trades$/, /^\/trades\/stats$/, /^\/trades\/\d+$/];
 // Screens with their own primary action don't need the floating "add" button
