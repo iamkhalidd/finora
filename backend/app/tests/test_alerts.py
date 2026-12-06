@@ -193,3 +193,146 @@ async def test_paste_alert(auth_client):
 async def test_inbound_disabled_without_config(client):
     r = await client.post(f"{API}/inbound/email", params={"to": "a@b.c"}, content=b"x")
     assert r.status_code == 503
+
+
+# Layouts copied from real alerts (Dec 2026), with sample names and numbers.
+GTBANK_GENS_2026 = """<HTML><BODY><style>td { text-align: justify; }</style>
+<table><tbody><tr><td colspan="10">
+    We wish to inform you that a  CREDIT  transaction occurred on your account with us.
+</td></tr>
+<tr><td><table width="1520px" border="0">
+    <tr>
+        <td width="130">
+            Description
+        </td>
+        <td>
+            :
+        </td>
+        <td colspan="8">
+
+        VIRTUAL CARD TOPUP OWN ACCOUNT TRANSFER
+
+        </td>
+    </tr>
+    <tr>
+        <td width="130">
+            Amount
+        </td>
+        <td>
+            :
+        </td>
+        <td colspan="8">
+            NGN&nbsp;27000
+        </td>
+    </tr>
+    <tr>
+        <td width="130">
+            Value Date
+        </td>
+        <td>
+            :
+        </td>
+        <td colspan="8">
+            2026-12-05
+        </td>
+    </tr>
+    <tr>
+        <td width="130">
+            Remarks
+        </td>
+        <td>
+            :
+        </td>
+        <td colspan="8">
+        </td>
+    </tr>
+    <tr>
+        <td width="130">
+            Current Balance
+        </td>
+        <td><div align="center">
+            :
+        </div></td>
+        <td colspan="8">
+             NGN &nbsp;29000&nbsp;
+        </td>
+    </tr>
+</table></td></tr></tbody></table></BODY></HTML>"""
+
+ALAT_2026 = """<html><body><table><tbody>
+<tr><td>
+    <span style="color: #ab0b4b">NGN 1,000.00</span> has left your ALAT Account.
+    <br/><br/>
+    Here is what you need to know:
+</td></tr></tbody></table><hr/>
+<table><tbody>
+<tr><td>
+    <h4 style="font-weight:bold">Reference No: </h4>
+</td><td>
+    S20000001
+</td></tr>
+<tr><td>
+    <h4>Date and Time:</h4>
+</td><td>
+    05-12-2026 15:49:47
+</td></tr>
+<tr><td>
+    <h4>Note:</h4>
+</td><td>
+    ALAT NIP TRANSFER TO ADA  OBI FR
+</td></tr>
+<tr><td>
+    <h4>Account Balance: </h4>
+</td><td>
+    202.57 NGN
+</td></tr>
+</tbody></table></body></html>"""
+
+MONIEPOINT_2026 = """Hi ADA,
+
+We wish to inform you that a debit transaction occurred on your account with us.
+
+Debit Amount
+
+300.00
+
+Transaction Details
+
+Account Balance:
+
+N 131.26
+
+Account Number:
+
+5550000000
+
+Date & Time:
+
+05 Dec, 2026 | 03:51:04 PM
+
+Narration:
+
+TRANSFER TO ADA OBI Guaranty Trust Bank *****00000/TRF|2MPTabc|2129227057452142592
+"""
+
+
+def test_real_gtbank_cells_with_line_breaks():
+    a = parse(mime("GeNS@gtbank.com", "Transaction Notification", html=GTBANK_GENS_2026))
+    assert (a.amount, a.type, a.bank) == (27000.0, "income", "GTBank")
+    assert a.description == "VIRTUAL CARD TOPUP OWN ACCOUNT TRANSFER"
+    assert a.occurred_at == datetime(2026, 12, 5)
+
+
+def test_real_alat_labels_in_headings():
+    a = parse(mime("no-reply@alat.ng", "Your ALAT Account Has Been Debited", html=ALAT_2026))
+    assert (a.amount, a.type, a.bank) == (1000.0, "expense", "Wema Bank")
+    assert a.description == "ALAT NIP TRANSFER TO ADA OBI FR"
+    assert a.reference == "S20000001"
+    assert a.occurred_at == datetime(2026, 12, 5, 15, 49, 47)
+
+
+def test_real_moniepoint_values_under_labels():
+    a = parse(mime("no-reply@moniepoint.com", "Debit alert!", text=MONIEPOINT_2026))
+    assert (a.amount, a.type, a.bank) == (300.0, "expense", "Moniepoint")  # not the 131.26 balance
+    assert a.description.startswith("TRANSFER TO ADA OBI Guaranty Trust Bank")
+    assert a.occurred_at == datetime(2026, 12, 5, 15, 51, 4)

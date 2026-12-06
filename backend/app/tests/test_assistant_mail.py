@@ -387,3 +387,32 @@ async def test_briefing_leaves_out_alerts_and_points_to_review(auth_client, conf
     res = (await auth_client.post("/api/v1/assistant/briefing")).json()
     assert seen == []
     assert res["content"] == "Morning.\n\n1 bank transaction from your email is waiting in Transactions, To review."
+
+
+async def test_alerts_read_by_the_old_reader_are_read_again(auth_client, configured, monkeypatch):
+    account_id = await _connect(auth_client, monkeypatch)
+    alert = html_raw("a1", "GeNS <GeNS@gtbank.com>", "GeNS Transaction Alert [Debit: NGN4,500.00]", GTBANK_HTML)
+    async with async_session_maker() as db:
+        parsed = google.parse_message(alert)
+        parsed["labels"] = [*parsed["labels"], "FINORA_ALERT_CHECKED"]
+        db.add(EmailMessage(user_id=1, account_id=account_id, **parsed))
+        db.add(ImportedTransaction(user_id=1, status="pending", source="gmail", amount=131.26, type="expense",
+                                   dedupe_key="old-wrong", subject="old"))
+        db.add(ImportedTransaction(user_id=1, status="dismissed", source="gmail", amount=5.0, type="expense",
+                                   dedupe_key="kept", subject="kept"))
+        await db.commit()
+
+    async def fake_list(account, query, limit):
+        return ["a1"]
+
+    async def fake_get(account, gid):
+        return alert
+
+    monkeypatch.setattr(google, "list_message_ids", fake_list)
+    monkeypatch.setattr(google, "get_message", fake_get)
+    monkeypatch.setattr(mail, "FETCH_PAUSE", 0)
+    assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["transactions"] == 1
+    async with async_session_maker() as db:
+        rows = (await db.execute(select(ImportedTransaction.dedupe_key, ImportedTransaction.description))).all()
+    assert {k for k, _ in rows} >= {"kept"} and "old-wrong" not in {k for k, _ in rows}
+    assert "TRF/BOLT TECHNOLOGY/LAGOS" in {d for _, d in rows}

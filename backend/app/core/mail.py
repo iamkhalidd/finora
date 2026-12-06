@@ -8,7 +8,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Optional
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import actions as action_log
 from app.core import alerts, bank_import
@@ -32,7 +32,9 @@ TRIAGE_WINDOW = timedelta(days=3)
 TRIAGE_PER_RUN = 40
 FOLLOW_UP_AFTER = timedelta(days=2)
 # Bank emails already looked at for a transaction. Kept in labels: the table has no column for it.
-ALERT_CHECKED = "FINORA_ALERT_CHECKED"
+ALERT_CHECKED = "FINORA_ALERT_CHECKED_2"
+# Read by an older version of the alert reader; read again (v1 lost descriptions)
+OLD_ALERT_MARKERS = ("FINORA_ALERT_CHECKED",)
 ALERT_BACKFILL_PER_RUN = 30
 WAT = timedelta(hours=1)  # bank alert times are Lagos time
 
@@ -140,6 +142,16 @@ async def backfill_alerts(db: AsyncSession, account: ConnectedAccount) -> int:
             EmailMessage.account_id == account.id, EmailMessage.is_sent.is_(False),
         )).order_by(EmailMessage.received_at.desc())
     )).scalars().all()
+    old = [r for r in rows if set(OLD_ALERT_MARKERS) & set(r.labels or [])]
+    if old:
+        # Drop what the old reader left waiting in To review (added or dismissed ones stay)
+        await db.execute(delete(ImportedTransaction).where(and_(
+            ImportedTransaction.user_id == account.user_id, ImportedTransaction.source == "gmail",
+            ImportedTransaction.status == "pending",
+        )))
+        for r in old:
+            r.labels = [label for label in r.labels if label not in OLD_ALERT_MARKERS]
+        await db.flush()
     todo = [r for r in rows if ALERT_CHECKED not in (r.labels or []) and bank_import.bank_sender(r.from_addr or "")]
     found = 0
     for i, row in enumerate(todo[:ALERT_BACKFILL_PER_RUN]):
