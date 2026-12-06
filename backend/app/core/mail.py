@@ -325,12 +325,13 @@ async def _send(db: AsyncSession, action: AssistantAction) -> dict:
     return {"gmail_id": sent.get("id")}
 
 
-# Receipts, invoices, renewals and bills, wherever Gmail filed them (promotions included:
-# shop receipts often land there). Bank emails are left out: alerts have their own reader.
+# Receipts, invoices, renewals and bills by their subject line: words like "subscription" or
+# "due" in the body match half of all newsletters. Bank emails are left out later: alerts
+# have their own reader.
 OLD_RECEIPTS_QUERY = (
-    '(receipt OR invoice OR "payment successful" OR "payment receipt" OR "order confirmed" OR '
-    '"order confirmation" OR renews OR renewal OR subscription OR "amount due" OR "due date" OR repayment) '
-    "-in:spam -in:trash -in:draft"
+    'subject:(receipt OR invoice OR "payment successful" OR "payment receipt" OR "order confirmed" OR '
+    '"order confirmation" OR renews OR renewal OR "subscription is confirmed" OR "amount due" OR repayment OR bill) '
+    "-category:promotions -category:social -in:spam -in:trash -in:draft"
 )
 OLD_RECEIPTS_LIMIT = 40
 
