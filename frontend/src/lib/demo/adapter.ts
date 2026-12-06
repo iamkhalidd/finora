@@ -2,7 +2,7 @@ import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 
 import { TRANSFER } from "@/lib/categories";
 import { toLocalISO } from "@/lib/format";
 import { estimatePnl, normalizePair } from "@/lib/trading";
-import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, CalendarDays, CalendarEvent, Budget, Chat, ChatItem, ConnectedAccount, ImportedTransaction, MoneyItem, MoneyOverview, Subscription, Trade, Transaction, UpcomingMoney } from "@/lib/types";
+import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, CalendarDays, CalendarEvent, Budget, Chat, ChatItem, ConnectedAccount, ImportedTransaction, MoneyItem, MoneyOverview, Subscription, Task, Trade, Transaction, UpcomingMoney } from "@/lib/types";
 import { DEMO_DATA } from "./mode";
 import { seedDemo, type DemoState, type StoredImport } from "./seed";
 
@@ -409,7 +409,61 @@ function route(method: string, path: string, params: Record<string, string>, bod
       }
       return demoMoney(hidden).overview;
     }
+    if (seg[1] === "tasks") {
+      const tasks = (a.tasks ??= demoTasks(newId));
+      const today = toLocalISO(new Date()).slice(0, 10);
+      const shape = (t: Task): Task => ({ ...t, overdue: t.status === "open" && !!t.due_on && t.due_on < today });
+      const at = (date: string | null, hhmm: unknown) => (typeof hhmm === "string" && hhmm ? `${date ?? today}T${hhmm}` : null);
+      if (seg[2] === "reminders") {
+        const now = toLocalISO(new Date()).slice(0, 16);
+        const due = tasks.filter((t) => t.status === "open" && t.remind_at && t.remind_at <= now && !(t as Task & { reminded?: boolean }).reminded);
+        due.forEach((t) => Object.assign(t, { reminded: true }));
+        return due.map(shape);
+      }
+      if (!seg[2]) {
+        if (method === "post") {
+          const title = String(body.title ?? "").trim().replace(/\s+/g, " ");
+          if (!title) throw new HttpError(400, "A task needs a title");
+          const due_on = typeof body.due_on === "string" && body.due_on ? body.due_on : null;
+          const task: Task = {
+            id: newId(), title, notes: null, due_on, remind_at: at(due_on, body.remind_time), status: "open", source: "user",
+            overdue: false, email_id: null, email_subject: null, email_from: null, done_at: null,
+          };
+          tasks.push(task);
+          return shape(task);
+        }
+        const recent = Date.now() - 3 * 86400000;
+        const order = (t: Task) => [t.status !== "open" ? 1 : 0, t.due_on ?? "9999", t.remind_at ?? "9999", String(t.id).padStart(12, "0")].join("|");
+        return tasks
+          .filter((t) => t.status === "open" || (t.status === "done" && t.done_at && Date.parse(t.done_at) >= recent))
+          .sort((x, y) => order(x).localeCompare(order(y)))
+          .map(shape);
+      }
+      const task = tasks.find((t) => t.id === Number(seg[2]));
+      if (!task) throw new HttpError(400, "No such task");
+      if (typeof body.status === "string") {
+        task.status = body.status as Task["status"];
+        task.done_at = task.status === "open" ? null : now;
+      }
+      if (typeof body.title === "string" && body.title.trim()) task.title = body.title.trim();
+      if ("due_on" in body) task.due_on = (body.due_on as string) || null;
+      if ("remind_time" in body) task.remind_at = at(task.due_on, body.remind_time);
+      return shape(task);
+    }
     if (seg[1] === "follow-ups") {
+      if (seg[3] === "nudge") {
+        const nudge: AssistantAction = {
+          id: newId(), kind: "email.send", summary: "Follow up with accounts@brightlabs.ng: Invoice #204 for the website work",
+          status: "proposed", requires_approval: true, result: null, error: null, source: "assistant", created_at: now,
+          decided_at: null, executed_at: null,
+          payload: {
+            email_id: -1, to: "accounts@brightlabs.ng", subject: "Invoice #204 for the website work",
+            body: "Hi,\n\nJust checking that invoice #204 for the website work reached you. Let me know if you need anything else from me.\n\nThanks,\nAda",
+          },
+        };
+        a.actions.push(nudge);
+        return nudge;
+      }
       return [{
         email_id: -1, thread_id: "demo-t9", subject: "Invoice #204 for the website work", to: "accounts@brightlabs.ng",
         sent_at: new Date(Date.now() - 4 * 86400000).toISOString(), days: 4,
@@ -505,6 +559,17 @@ function demoMoney(hidden: number[] = []) {
     receipts: shown.filter((m) => m.kind === "receipt"),
   };
   return { all, overview };
+}
+
+function demoTasks(newId: () => number): Task[] {
+  const day = (offset: number) => toLocalISO(new Date(Date.now() + offset * 86400000)).slice(0, 10);
+  const base = { notes: null, overdue: false, email_id: null, email_subject: null, email_from: null, done_at: null, status: "open" as const };
+  return [
+    { ...base, id: newId(), title: "Send the signed tenancy form", due_on: day(1), remind_at: null, source: "email",
+      email_id: -2, email_subject: "Tenancy renewal documents", email_from: "Landmark Realty" },
+    { ...base, id: newId(), title: "Call mum", due_on: null, remind_at: `${day(0)}T19:00`, source: "chat" },
+    { ...base, id: newId(), title: "Renew driver's licence", due_on: day(-2), remind_at: null, source: "user" },
+  ];
 }
 
 function demoDraft(a: DemoAssistant, email: AssistantEmail, instructions: string, newId: () => number): AssistantAction {

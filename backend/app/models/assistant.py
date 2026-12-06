@@ -150,3 +150,21 @@ class MoneyItem(Base):
     transaction_id = Column(Integer, ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
     status = Column(String(12), nullable=False, default="open")  # open | matched | dismissed | duplicate
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class Task(Base):
+    """Something the user has to do: added by them, through the chat, or pulled from an email."""
+    __tablename__ = "assistant_tasks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    title = Column(String(200), nullable=False)
+    notes = Column(String(500), nullable=True)
+    due_on = Column(Date, nullable=True)                    # local date
+    remind_at = Column(DateTime, nullable=True)             # UTC
+    reminded_at = Column(DateTime, nullable=True)           # when the reminder went out
+    status = Column(String(12), nullable=False, default="open")  # open | done | dismissed
+    source = Column(String(12), nullable=False, default="user")  # user | chat | email
+    email_id = Column(Integer, ForeignKey("assistant_emails.id", ondelete="SET NULL"), unique=True, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    done_at = Column(DateTime, nullable=True)

@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import type {
   AssistantAction, AssistantEmail, CalendarDays, AssistantSettings, AssistantStatus, Briefing, Chat, ChatSummary, ConnectedAccount,
-  FollowUp, MoneyItem, MoneyOverview,
+  FollowUp, MoneyItem, MoneyOverview, Task,
 } from "@/lib/types";
 
 export function useAssistantSettings() {
@@ -47,6 +47,14 @@ export function useFollowUps() {
   return useQuery({
     queryKey: ["assistant", "follow-ups"],
     queryFn: async () => (await api.get<FollowUp[]>("/assistant/follow-ups")).data,
+  });
+}
+
+export function useTasks() {
+  return useQuery({
+    queryKey: ["assistant", "tasks"],
+    queryFn: async () => (await api.get<Task[]>("/assistant/tasks")).data,
+    refetchOnWindowFocus: true,
   });
 }
 
@@ -96,6 +104,7 @@ export function useChatMutations() {
     queryClient.setQueryData(["assistant", "chat", chat.id], chat);
     queryClient.invalidateQueries({ queryKey: ["assistant", "chats"] });
     queryClient.invalidateQueries({ queryKey: ["assistant", "actions"] });
+    queryClient.invalidateQueries({ queryKey: ["assistant", "tasks"] }); // add_task in the chat
   };
   const start = useMutation({
     mutationFn: async (content: string) => (await api.post<Chat>("/assistant/chats", { content }, { timeout: AI_TIMEOUT })).data,
@@ -154,7 +163,7 @@ export function useAssistantMutations() {
     mutationFn: async (id: number) =>
       (await api.post<{ queued: boolean; new: number; triaged: number; receipts_matched?: number; error: string | null }>(`/assistant/accounts/${id}/sync`)).data,
     onSuccess: () => {
-      refresh("accounts", "inbox", "follow-ups", "actions", "money");
+      refresh("accounts", "inbox", "follow-ups", "actions", "money", "tasks");
       queryClient.invalidateQueries({ queryKey: ["transactions"] });
     },
   });
@@ -175,5 +184,24 @@ export function useAssistantMutations() {
     onSuccess: () => refresh("money"),
   });
 
-  return { updateSettings, approve, reject, editDraft, draft, markDone, connectGmail, sync, disconnect, makeBriefing, dismissMoney };
+  const addTask = useMutation({
+    mutationFn: async (body: { title: string; due_on?: string | null; remind_time?: string | null }) =>
+      (await api.post<Task>("/assistant/tasks", body)).data,
+    onSuccess: () => refresh("tasks"),
+  });
+  const updateTask = useMutation({
+    mutationFn: async ({ id, ...body }: { id: number; status?: Task["status"]; title?: string; due_on?: string | null; remind_time?: string | null }) =>
+      (await api.patch<Task>(`/assistant/tasks/${id}`, body)).data,
+    onSuccess: () => refresh("tasks"),
+  });
+  const nudge = useMutation({
+    mutationFn: async (emailId: number) =>
+      (await api.post<AssistantAction>(`/assistant/follow-ups/${emailId}/nudge`, {}, { timeout: AI_TIMEOUT })).data,
+    onSuccess: () => refresh("actions"),
+  });
+
+  return {
+    updateSettings, approve, reject, editDraft, draft, markDone, connectGmail, sync, disconnect, makeBriefing, dismissMoney,
+    addTask, updateTask, nudge,
+  };
 }

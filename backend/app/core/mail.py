@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import actions as action_log
-from app.core import alerts, bank_import, money, schedule
+from app.core import alerts, bank_import, money, schedule, tasks
 from app.integrations import deepseek, google
 from app.models.email_import import ImportedTransaction
 from app.models.assistant import (
@@ -200,6 +200,7 @@ async def triage_pending(db: AsyncSession, user_id: int, user_name: str) -> int:
         e.category, e.priority = result["category"], result["priority"]
         e.needs_reply, e.summary = result["needs_reply"], result["summary"]
         e.triaged_at = datetime.utcnow()
+        await tasks.from_email(db, e, result.get("task"))
         done += 1
     await db.flush()
     return done
@@ -257,6 +258,9 @@ async def make_briefing(db: AsyncSession, user: User, prefs: AssistantSettings) 
         content = f"{content.rstrip()}\n\nToday's calendar:\n" + "\n".join(f"- {line}" for line in day)
     elif day is not None:
         content = f"{content.rstrip()}\n\nNothing on your calendar today."
+    todo = tasks.briefing_lines(await tasks.listing(db, user.id), today, prefs.timezone)
+    if todo:
+        content = f"{content.rstrip()}\n\nTo do:\n" + "\n".join(f"- {line}" for line in todo)
     soon = money.briefing_lines(await money.upcoming(db, user.id, today), today)
     if soon:
         content = f"{content.rstrip()}\n\nMoney coming up:\n" + "\n".join(f"- {line}" for line in soon)
@@ -299,6 +303,23 @@ async def propose_reply(db: AsyncSession, user: User, email: EmailMessage, instr
             "email_id": email.id, "account_id": email.account_id, "thread_id": email.thread_id,
             "to": to, "subject": email.subject or "", "body": body,
             "in_reply_to": email.message_id_header,
+        },
+    )
+
+
+async def propose_nudge(db: AsyncSession, user: User, email: EmailMessage) -> AssistantAction:
+    """A follow-up to an email the user sent that nobody answered, for the user to approve."""
+    if not email.is_sent or not email.to_addrs:
+        raise ValueError("Only an email you sent can be followed up")
+    days = max(0, (datetime.utcnow() - email.received_at).days)
+    body = await deepseek.draft_nudge(email_dict(email), user.name, days)
+    to = email.to_addrs[0]
+    subject = email.subject or ""
+    return await action_log.propose(
+        db, user.id, "email.send", f"Follow up with {to}: {subject or '(no subject)'}"[:300],
+        payload={
+            "email_id": email.id, "account_id": email.account_id, "thread_id": email.thread_id,
+            "to": to, "subject": subject, "body": body, "in_reply_to": email.message_id_header,
         },
     )
 

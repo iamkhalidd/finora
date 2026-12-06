@@ -16,6 +16,7 @@ UNTRUSTED = (
 )
 
 CATEGORIES = {"needs_reply", "fyi", "newsletter", "receipt", "bill", "notification", "other"}
+TASK_CATEGORIES = {"needs_reply", "fyi", "other"}  # emails a task can come from
 RECURRING = {"weekly", "monthly", "yearly"}
 PRIORITIES = {"high", "normal", "low"}
 
@@ -100,7 +101,12 @@ async def triage(email: dict, user_name: str) -> dict:
         f"You sort email for {user_name}. {UNTRUSTED}\n"
         "Reply with JSON only: {\"category\": one of needs_reply|fyi|newsletter|receipt|bill|notification|other, "
         "\"priority\": high|normal|low, \"needs_reply\": true|false, "
-        "\"summary\": one plain sentence (max 25 words) saying what the email is and what, if anything, is asked}. "
+        "\"summary\": one plain sentence (max 25 words) saying what the email is and what, if anything, is asked, "
+        "\"task\": null or {\"title\": short imperative, max 12 words, \"due\": YYYY-MM-DD or null}}. "
+        "task is only for a concrete thing a real person or organisation asks the user to do beyond replying "
+        "(send a document, sign, submit, book, attend, collect, confirm in person). Paying a bill is not a task "
+        "(bills are tracked separately). Marketing, newsletters, notifications, receipts and bills never have a task. "
+        "due is the deadline the email states, worked out from the email's date; null when none is stated. "
         "needs_reply is true only when a real person is waiting for an answer from the user. "
         "Marketing, automated notifications and receipts never need a reply. "
         "receipt: proof of a payment the user made (order, purchase, subscription charge). "
@@ -108,7 +114,7 @@ async def triage(email: dict, user_name: str) -> dict:
     )
     raw = await chat(
         [{"role": "system", "content": system}, {"role": "user", "content": _email_block(email)}],
-        model=settings.DEEPSEEK_FAST_MODEL, json_mode=True, max_tokens=200, temperature=0,
+        model=settings.DEEPSEEK_FAST_MODEL, json_mode=True, max_tokens=260, temperature=0,
     )
     try:
         data = json.loads(raw)
@@ -120,7 +126,15 @@ async def triage(email: dict, user_name: str) -> dict:
         "priority": data.get("priority") if data.get("priority") in PRIORITIES else "normal",
         "needs_reply": bool(data.get("needs_reply")) and category == "needs_reply",
         "summary": str(data.get("summary") or "")[:500] or None,
+        "task": _task(data.get("task")) if category in TASK_CATEGORIES else None,
     }
+
+
+def _task(value) -> Optional[dict]:
+    if not isinstance(value, dict):
+        return None
+    title = " ".join(str(value.get("title") or "").split())[:200]
+    return {"title": title, "due": _day(value.get("due"))} if title else None
 
 
 async def draft_reply(email: dict, thread: list[dict], user_name: str, instructions: Optional[str]) -> str:
@@ -138,6 +152,23 @@ async def draft_reply(email: dict, thread: list[dict], user_name: str, instructi
     text = await chat(
         [{"role": "system", "content": system}, {"role": "user", "content": ask}],
         model=settings.DEEPSEEK_SMART_MODEL, max_tokens=700, temperature=0.5,
+    )
+    return text.strip()
+
+
+async def draft_nudge(email: dict, user_name: str, days: int) -> str:
+    """A short follow-up to an email the user sent that nobody has answered."""
+    system = (
+        f"You draft email for {user_name}, written as {user_name} in the first person. {UNTRUSTED}\n"
+        "The email below was sent by the user and has had no answer. Write a short, friendly follow-up "
+        "(2-4 sentences) that refers to it in a few words and asks for an update. No guilt, no pressure, "
+        "no subject line, no quoted history, no placeholders. Match the language and formality of the "
+        "original. Sign off with the user's first name."
+    )
+    ask = f"Sent {days} days ago, no reply yet:\n{_email_block(email)}"
+    text = await chat(
+        [{"role": "system", "content": system}, {"role": "user", "content": ask}],
+        model=settings.DEEPSEEK_SMART_MODEL, max_tokens=300, temperature=0.5,
     )
     return text.strip()
 

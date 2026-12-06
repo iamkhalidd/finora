@@ -253,3 +253,44 @@ class CalendarOut(BaseModel):
     status: str
     message: Optional[str] = None
     days: List[CalendarDayOut] = []
+
+
+class TaskOut(BaseModel):
+    id: int
+    title: str
+    notes: Optional[str] = None
+    due_on: Optional[date] = None
+    remind_at: Optional[str] = None   # local "YYYY-MM-DDTHH:MM", no zone
+    status: str
+    source: str
+    overdue: bool = False
+    email_id: Optional[int] = None
+    email_subject: Optional[str] = None
+    email_from: Optional[str] = None
+    done_at: Optional[datetime] = None
+
+
+class TaskIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    notes: Optional[str] = Field(default=None, max_length=500)
+    due_on: Optional[date] = None
+    remind_time: Optional[str] = None  # HH:MM local, on the due date (today when there is none)
+
+    @field_validator("remind_time")
+    @classmethod
+    def _time(cls, v: Optional[str]) -> Optional[str]:
+        return _check_time(v)
+
+
+class TaskUpdate(BaseModel):
+    """Only the fields sent are changed; send null to clear a date or reminder."""
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    notes: Optional[str] = Field(default=None, max_length=500)
+    due_on: Optional[date] = None
+    remind_time: Optional[str] = None
+    status: Optional[str] = None
+
+    @field_validator("remind_time")
+    @classmethod
+    def _time(cls, v: Optional[str]) -> Optional[str]:
+        return _check_time(v)

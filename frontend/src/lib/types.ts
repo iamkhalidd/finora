@@ -187,6 +187,22 @@ export interface AssistantEmail {
   done: boolean;
 }
 
+/** Something to do: added by the user, through the chat, or picked up from an email. */
+export interface Task {
+  id: number;
+  title: string;
+  notes: string | null;
+  due_on: string | null;      // YYYY-MM-DD
+  remind_at: string | null;   // local "YYYY-MM-DDTHH:MM", no zone
+  status: "open" | "done" | "dismissed";
+  source: "user" | "chat" | "email";
+  overdue: boolean;
+  email_id: number | null;
+  email_subject: string | null;
+  email_from: string | null;
+  done_at: string | null;
+}
+
 export interface FollowUp {
   email_id: number;
   thread_id: string;

@@ -6,6 +6,7 @@ import BottomNav from "@/components/ui/BottomNav";
 import Sidebar from "@/components/shell/Sidebar";
 import Fab from "@/components/shell/Fab";
 import DemoBanner from "@/components/shell/DemoBanner";
+import ReminderWatcher from "@/components/assistant/ReminderWatcher";
 import { isDemo } from "@/lib/demo/mode";
 import { getAccessToken } from "@/lib/auth";
 
@@ -44,6 +45,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       </div>
       {!fullScreen && <BottomNav />}
       {showFab && <Fab />}
+      <ReminderWatcher />
     </>
   );
 }

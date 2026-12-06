@@ -7,7 +7,7 @@ from sqlalchemy import and_, delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import get_current_user
 from app.core import actions as action_log
-from app.core import agent, mail, money, schedule
+from app.core import agent, mail, money, schedule, tasks
 from app.core.config import settings
 from app.core.crypto import encryption_configured
 from app.core.queue import enqueue, redis_configured, worker_heartbeat
@@ -20,7 +20,7 @@ from app.models.user import User
 from app.schemas.assistant import (
     ActionEdit, AssistantActionOut, CalendarOut, AssistantSettingsOut, AssistantSettingsUpdate, AssistantStatus,
     BriefingOut, ChatMessageIn, ChatOut, ChatSummaryOut, ConnectedAccountOut, DraftRequest, EmailOut,
-    FollowUpOut, MoneyItemOut, MoneyOverview, SyncResult,
+    FollowUpOut, MoneyItemOut, MoneyOverview, SyncResult, TaskIn, TaskOut, TaskUpdate,
 )
 
 router = APIRouter()
@@ -293,6 +293,82 @@ async def draft(
 @router.get("/follow-ups", response_model=List[FollowUpOut])
 async def list_follow_ups(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     return await mail.follow_ups(db, user.id)
+
+
+@router.post("/follow-ups/{email_id}/nudge", response_model=AssistantActionOut)
+async def nudge(email_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Draft a follow-up to an email nobody answered; it is sent only when approved."""
+    email = await _own_email(db, user, email_id)
+    try:
+        action = await mail.propose_nudge(db, user, email)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except deepseek.LLMNotConfigured:
+        raise HTTPException(status_code=503, detail="AI drafting isn't set up on the server yet")
+    except deepseek.LLMError:
+        raise HTTPException(status_code=502, detail="Couldn't write a draft right now. Try again in a minute.")
+    await db.refresh(action)
+    return action
+
+
+# --- Tasks and reminders ----------------------------------------------------
+
+async def _task_out(db: AsyncSession, user: User, rows) -> List[dict]:
+    prefs = await mail.settings_for(db, user.id)
+    return await tasks.dicts(db, rows, prefs.timezone)
+
+
+@router.get("/tasks", response_model=List[TaskOut])
+async def list_tasks(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    return await _task_out(db, user, await tasks.listing(db, user.id))
+
+
+@router.post("/tasks", response_model=TaskOut)
+async def add_task(body: TaskIn, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    prefs = await mail.settings_for(db, user.id)
+    try:
+        task = await tasks.add(
+            db, user.id, body.title, due_on=body.due_on, notes=body.notes,
+            remind_at=tasks.reminder(body.due_on, tasks.parse_time(body.remind_time), prefs.timezone),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return (await _task_out(db, user, [task]))[0]
+
+
+@router.patch("/tasks/{task_id}", response_model=TaskOut)
+async def update_task(
+    task_id: int, body: TaskUpdate, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    prefs = await mail.settings_for(db, user.id)
+    sent = body.model_fields_set
+    try:
+        task = await tasks.own(db, user.id, task_id)
+        if "title" in sent and body.title is not None:
+            task.title = tasks.clean_title(body.title)
+        if "notes" in sent:
+            task.notes = " ".join((body.notes or "").split()) or None
+        if "due_on" in sent:
+            task.due_on = body.due_on
+        if "remind_time" in sent or ("due_on" in sent and task.remind_at):
+            if "remind_time" in sent:
+                at = tasks.parse_time(body.remind_time)
+            else:  # the date moved: keep the reminder's time of day
+                at = tasks.to_local(task.remind_at, prefs.timezone).time()
+            task.remind_at = tasks.reminder(task.due_on, at, prefs.timezone)
+            task.reminded_at = None
+        if "status" in sent and body.status is not None:
+            tasks.set_status(task, body.status)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    await db.flush()
+    return (await _task_out(db, user, [task]))[0]
+
+
+@router.post("/tasks/reminders", response_model=List[TaskOut])
+async def due_reminders(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Reminders that are due now. Each one is handed out once, so the app can show it."""
+    return await _task_out(db, user, await tasks.claim_reminders(db, user.id))
 
 
 @router.get("/money", response_model=MoneyOverview)

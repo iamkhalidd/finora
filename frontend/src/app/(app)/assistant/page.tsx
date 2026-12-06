@@ -10,10 +10,11 @@ import {
   useBriefing, useConnectedAccounts, useFollowUps,
 } from "@/hooks/useAssistant";
 import { errorMessage } from "@/lib/format";
-import type { AssistantEmail, ConnectedAccount } from "@/lib/types";
+import type { AssistantEmail, ConnectedAccount, FollowUp } from "@/lib/types";
 import ActionRow from "@/components/assistant/ActionRow";
 import CalendarSection from "@/components/assistant/CalendarSection";
 import MoneySection from "@/components/assistant/MoneySection";
+import TasksSection from "@/components/assistant/TasksSection";
 import RichText from "@/components/assistant/RichText";
 import { ago } from "@/components/assistant/time";
 
@@ -101,6 +102,35 @@ function EmailRow({ email, aiReady }: { email: AssistantEmail; aiReady: boolean 
               <Icon name="reply" size={18} /> Draft reply
             </button>
           )
+        )}
+      </div>
+      <FormError message={error} />
+    </li>
+  );
+}
+
+function FollowUpRow({ followUp: f, aiReady }: { followUp: FollowUp; aiReady: boolean }) {
+  const { nudge } = useAssistantMutations();
+  const [error, setError] = useState("");
+  const write = async () => {
+    setError("");
+    try {
+      await nudge.mutateAsync(f.email_id);
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+  return (
+    <li className="px-4 py-3 flex flex-col gap-1">
+      <div className="flex items-center gap-3">
+        <div className="flex-1 min-w-0">
+          <p className="text-sm font-semibold truncate">{f.subject}</p>
+          <p className="text-xs text-muted">To {f.to} · no answer for {f.days} {f.days === 1 ? "day" : "days"}</p>
+        </div>
+        {aiReady && (
+          <button onClick={write} disabled={nudge.isPending} className="btn-ghost py-1.5 px-3 text-sm shrink-0">
+            {nudge.isPending ? "Writing…" : "Nudge"}
+          </button>
         )}
       </div>
       <FormError message={error} />
@@ -294,6 +324,8 @@ export default function AssistantPage() {
 
         {hasAccount && <CalendarSection />}
 
+        <TasksSection />
+
         {waiting.length > 0 && (
           <section className="flex flex-col gap-2">
             <SectionTitle icon="task_alt">Waiting for you</SectionTitle>
@@ -324,12 +356,7 @@ export default function AssistantPage() {
           <section className="flex flex-col gap-2">
             <SectionTitle icon="hourglass_top">Waiting on others</SectionTitle>
             <ul className="card divide-y divide-line overflow-hidden">
-              {followUps.data!.map((f) => (
-                <li key={f.email_id} className="px-4 py-3">
-                  <p className="text-sm font-semibold truncate">{f.subject}</p>
-                  <p className="text-xs text-muted">To {f.to} · no answer for {f.days} {f.days === 1 ? "day" : "days"}</p>
-                </li>
-              ))}
+              {followUps.data!.map((f) => <FollowUpRow key={f.email_id} followUp={f} aiReady={aiReady} />)}
             </ul>
           </section>
         )}
