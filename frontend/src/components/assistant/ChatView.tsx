@@ -1,14 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/ui/Icon";
 import PageHeader from "@/components/ui/PageHeader";
 import { ErrorState, FormError } from "@/components/ui/States";
 import { useAssistantStatus, useChat, useChatMutations, useChats } from "@/hooks/useAssistant";
+import { useVoice } from "@/hooks/useVoice";
 import { errorMessage } from "@/lib/format";
-import type { ChatItem } from "@/lib/types";
+import type { Chat, ChatItem } from "@/lib/types";
 import ActionRow from "./ActionRow";
 import { ago } from "./time";
 
@@ -24,7 +25,16 @@ function withBold(text: string) {
   return text.split(/\*\*(.+?)\*\*/g).map((part, i) => (i % 2 ? <strong key={i}>{part}</strong> : part));
 }
 
-function Bubble({ item }: { item: ChatItem }) {
+/** What to say back after a turn: the answer, and a word about any draft waiting for approval. */
+function replyToSpeak(chat: Chat) {
+  const lastUser = chat.messages.map((m) => m.role).lastIndexOf("user");
+  const turn = chat.messages.slice(lastUser + 1);
+  const said = turn.filter((m) => m.role === "assistant").map((m) => m.content).join(" ");
+  const drafted = turn.some((m) => m.role === "action");
+  return [said, drafted && "There's a draft below. Check it and tap Approve to send it."].filter(Boolean).join(" ");
+}
+
+function Bubble({ item, onSpeak }: { item: ChatItem; onSpeak?: (text: string) => void }) {
   if (item.role === "action" && item.action) {
     return (
       <ul className="card divide-y divide-line overflow-hidden">
@@ -42,6 +52,11 @@ function Bubble({ item }: { item: ChatItem }) {
       >
         {mine ? item.content : withBold(item.content)}
       </p>
+      {!mine && onSpeak && !item.is_error && (
+        <button onClick={() => onSpeak(item.content)} aria-label="Read aloud" className="self-end ml-1 w-8 h-8 rounded-full flex items-center justify-center text-faint hover:text-ink hover:bg-surface shrink-0">
+          <Icon name="volume_up" size={18} />
+        </button>
+      )}
     </div>
   );
 }
@@ -79,6 +94,12 @@ export default function ChatView({ chatId }: { chatId: number | null }) {
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState("");
   const busy = start.isPending || send.isPending;
+  const voice = useVoice();
+  const [talking, setTalking] = useState(false);
+  const talkingRef = useRef(false);
+  // The voice loop outlives renders, so it reads the current chat from here
+  const activeRef = useRef(activeId);
+  activeRef.current = activeId;
   const messages = chat.data?.messages ?? [];
 
   useEffect(() => {
@@ -88,27 +109,60 @@ export default function ChatView({ chatId }: { chatId: number | null }) {
     return () => window.clearTimeout(t);
   }, [messages.length, pending]);
 
-  const submit = async (content: string) => {
+  /** Sends a message. Returns the chat after the answer, or null if it failed. */
+  const submit = async (content: string): Promise<Chat | null> => {
     content = content.trim();
-    if (!content || busy) return;
+    if (!content || start.isPending || send.isPending) return null;
     setError("");
     setPending(content);
     setText("");
     try {
-      if (activeId === null) {
+      const id = activeRef.current;
+      if (id === null) {
         const created = await start.mutateAsync(content);
+        activeRef.current = created.id;
         setCreatedId(created.id);
         router.replace(`/assistant/chat/${created.id}`);
-      } else {
-        await send.mutateAsync({ id: activeId, content });
+        return created;
       }
+      return await send.mutateAsync({ id, content });
     } catch (err) {
       setError(errorMessage(err));
       setText(content);
+      return null;
     } finally {
       setPending(null);
     }
   };
+
+  const stopTalking = () => {
+    talkingRef.current = false;
+    setTalking(false);
+    voice.stop();
+  };
+
+  /** Hands-free: listen, send, read the answer aloud, listen again, until stopped or quiet. */
+  const talk = async () => {
+    setError("");
+    talkingRef.current = true;
+    setTalking(true);
+    while (talkingRef.current) {
+      const heard = await voice.listen();
+      if (!talkingRef.current) break;
+      if (!heard.ok) {
+        if (heard.reason === "denied") setError("Allow the microphone for this site to talk to the assistant.");
+        else if (heard.reason === "error") setError("The microphone stopped. Try again.");
+        break; // silence ends the conversation
+      }
+      const chat = await submit(heard.text);
+      if (!talkingRef.current || !chat) break;
+      await voice.speak(replyToSpeak(chat));
+    }
+    talkingRef.current = false;
+    setTalking(false);
+  };
+
+  useEffect(() => () => { talkingRef.current = false; }, []);
 
   const deleteChat = async () => {
     if (chatId === null || !window.confirm("Delete this chat?")) return;
@@ -165,7 +219,7 @@ export default function ChatView({ chatId }: { chatId: number | null }) {
           </div>
         )}
 
-        {messages.map((m) => <Bubble key={m.id} item={m} />)}
+        {messages.map((m) => <Bubble key={m.id} item={m} onSpeak={voice.supported.speak && !talking ? (t) => void voice.speak(t) : undefined} />)}
         {pending && (
           <>
             <Bubble item={{ id: -1, role: "user", content: pending, is_error: false, action: null, created_at: "" }} />
@@ -177,6 +231,21 @@ export default function ChatView({ chatId }: { chatId: number | null }) {
 
         <div className="mt-auto sticky bottom-[calc(68px+env(safe-area-inset-bottom))] lg:bottom-0 -mx-4 px-4 pt-2 pb-3 lg:pb-4 bg-bg flex flex-col gap-1.5">
           <FormError message={aiMissing ? "The AI isn't set up on the server yet." : error} />
+          {talking ? (
+            <div className="card p-3 flex items-center gap-3 shadow-lg" role="status" aria-live="polite">
+              <span className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${voice.state === "listening" ? "bg-expense/15 text-expense animate-pulse" : "bg-primary/15 text-primary"}`}>
+                <Icon name={voice.state === "speaking" ? "volume_up" : busy ? "autorenew" : "mic"} size={22} className={busy && voice.state !== "speaking" ? "animate-spin" : ""} />
+              </span>
+              <p className="flex-1 min-w-0 text-sm">
+                <span className="font-semibold">{voice.state === "listening" ? "Listening…" : voice.state === "speaking" ? "Speaking…" : "Thinking…"}</span>
+                {voice.state === "listening" && voice.interim && <span className="block text-muted truncate">{voice.interim}</span>}
+                {voice.state === "listening" && !voice.interim && <span className="block text-muted">Go ahead. Stop talking to send.</span>}
+              </p>
+              <button onClick={stopTalking} className="btn-ghost h-10 px-4 text-sm shrink-0">
+                <Icon name="stop" size={18} /> Stop
+              </button>
+            </div>
+          ) : (
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -200,10 +269,16 @@ export default function ChatView({ chatId }: { chatId: number | null }) {
               className="flex-1 resize-none bg-transparent px-2 py-2 text-base lg:text-sm outline-none max-h-40"
               style={{ fieldSizing: "content" } as React.CSSProperties}
             />
+            {voice.supported.listen && !text.trim() && (
+              <button type="button" onClick={talk} disabled={busy || !!aiMissing} aria-label="Talk to the assistant" title="Talk to the assistant" className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-muted hover:text-ink hover:bg-surface-2 disabled:opacity-50">
+                <Icon name="mic" size={22} />
+              </button>
+            )}
             <button type="submit" disabled={busy || !text.trim() || !!aiMissing} aria-label="Send" className="btn-primary w-10 h-10 p-0 rounded-full flex items-center justify-center shrink-0">
               <Icon name="send" size={20} />
             </button>
           </form>
+          )}
         </div>
       </div>
     </>

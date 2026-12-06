@@ -19,7 +19,7 @@ const ICON_NAMES = [
   "open_in_new", "payments", "person", "pie_chart", "receipt_long", "redeem", "refresh", "remove",
   "restaurant", "savings", "schedule", "school", "search", "search_off", "send", "shopping_bag",
   "smartphone", "south_west", "storefront", "task_alt", "trending_up", "visibility",
-  "visibility_off", "volunteer_activism", "warning", "work",
+  "visibility_off", "volume_up", "volunteer_activism", "mic", "stop", "warning", "work",
 ];
 const ICON_FONT_URL =
   "https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@24,500,0..1,0" +
