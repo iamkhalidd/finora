@@ -179,6 +179,39 @@ export interface FollowUp {
   days: number;
 }
 
+/** Money read from an email: a receipt (paid) or a bill (to pay). */
+export interface MoneyItem {
+  id: number;
+  kind: "receipt" | "bill";
+  merchant: string | null;
+  amount: number | null;
+  currency: string;
+  items: string | null;
+  paid_on: string | null;
+  due_on: string | null;
+  recurring: "weekly" | "monthly" | "yearly" | null;
+  transaction_id: number | null;
+  status: "open" | "matched" | "dismissed";
+  email_id: number;
+}
+
+export interface Subscription extends MoneyItem {
+  next_charge: string | null;
+  per_month: number;
+}
+
+export interface UpcomingMoney extends MoneyItem {
+  when: string;
+  what: "bill" | "renewal";
+}
+
+export interface MoneyOverview {
+  upcoming: UpcomingMoney[];
+  subscriptions: Subscription[];
+  monthly_total: number;
+  receipts: MoneyItem[];
+}
+
 export interface Briefing {
   id: number;
   local_date: string;

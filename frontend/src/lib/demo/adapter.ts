@@ -2,7 +2,7 @@ import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 
 import { TRANSFER } from "@/lib/categories";
 import { toLocalISO } from "@/lib/format";
 import { estimatePnl, normalizePair } from "@/lib/trading";
-import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, Budget, Chat, ChatItem, ConnectedAccount, ImportedTransaction, Trade, Transaction } from "@/lib/types";
+import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, Budget, Chat, ChatItem, ConnectedAccount, ImportedTransaction, MoneyItem, MoneyOverview, Subscription, Trade, Transaction, UpcomingMoney } from "@/lib/types";
 import { DEMO_DATA } from "./mode";
 import { seedDemo, type DemoState, type StoredImport } from "./seed";
 
@@ -378,6 +378,16 @@ function route(method: string, path: string, params: Record<string, string>, bod
       chat.messages = chat.messages.map((m) => (m.action ? { ...m, action: a.actions.find((x) => x.id === m.action!.id) ?? m.action } : m));
       return chat;
     }
+    if (seg[1] === "money") {
+      const hidden = (a.moneyHidden ??= []);
+      if (seg[3] === "dismiss") {
+        const item = demoMoney().all.find((m) => m.id === Number(seg[2]));
+        if (!item) throw notFound("Item");
+        hidden.push(item.id);
+        return { ...item, status: "dismissed" };
+      }
+      return demoMoney(hidden).overview;
+    }
     if (seg[1] === "follow-ups") {
       return [{
         email_id: -1, thread_id: "demo-t9", subject: "Invoice #204 for the website work", to: "accounts@brightlabs.ng",
@@ -450,6 +460,31 @@ function route(method: string, path: string, params: Record<string, string>, bod
 }
 
 type DemoAssistant = NonNullable<DemoState["assistant"]>;
+
+/** Receipts, bills and subscriptions "read from email" in the demo, dated around today. */
+function demoMoney(hidden: number[] = []) {
+  const iso = (days: number) => toLocalISO(new Date(Date.now() + days * 86400000)).slice(0, 10);
+  const base = { currency: "NGN", items: null, paid_on: null, due_on: null, recurring: null, transaction_id: null, status: "open" as const };
+  const all: MoneyItem[] = [
+    { ...base, id: -101, email_id: -101, kind: "bill", merchant: "MTN", amount: 12500, items: "Postpaid line, December", due_on: iso(3) },
+    { ...base, id: -102, email_id: -102, kind: "receipt", merchant: "Netflix", amount: 4400, items: "Standard plan", paid_on: iso(-28), recurring: "monthly" },
+    { ...base, id: -103, email_id: -103, kind: "receipt", merchant: "Apple", amount: 1300, items: "iCloud+ 50 GB", paid_on: iso(-12), recurring: "monthly" },
+    { ...base, id: -104, email_id: -104, kind: "receipt", merchant: "Chowdeck", amount: 6200, items: "Jollof rice and chicken", paid_on: iso(-1), transaction_id: -1, status: "matched" },
+    { ...base, id: -105, email_id: -105, kind: "receipt", merchant: "Bolt", amount: 3150, items: "Trip to Lekki", paid_on: iso(-2), transaction_id: -2, status: "matched" },
+  ];
+  const shown = all.filter((m) => !hidden.includes(m.id));
+  const subscriptions: Subscription[] = shown.filter((m) => m.recurring).map((m) => ({ ...m, next_charge: iso(m.id === -102 ? 2 : 18), per_month: m.amount ?? 0 }));
+  const upcoming: UpcomingMoney[] = [
+    ...shown.filter((m) => m.kind === "bill").map((m) => ({ ...m, when: m.due_on!, what: "bill" as const })),
+    ...subscriptions.filter((s) => s.next_charge! <= iso(7)).map((s) => ({ ...s, when: s.next_charge!, what: "renewal" as const })),
+  ].sort((x, y) => x.when.localeCompare(y.when));
+  const overview: MoneyOverview = {
+    upcoming, subscriptions,
+    monthly_total: subscriptions.reduce((t, s) => t + s.per_month, 0),
+    receipts: shown.filter((m) => m.kind === "receipt"),
+  };
+  return { all, overview };
+}
 
 function demoDraft(a: DemoAssistant, email: AssistantEmail, instructions: string, newId: () => number): AssistantAction {
   const who = email.from_name || email.from_addr || "them";

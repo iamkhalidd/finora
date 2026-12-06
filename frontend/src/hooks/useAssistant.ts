@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import type {
   AssistantAction, AssistantEmail, AssistantSettings, AssistantStatus, Briefing, Chat, ChatSummary, ConnectedAccount,
-  FollowUp,
+  FollowUp, MoneyItem, MoneyOverview,
 } from "@/lib/types";
 
 export function useAssistantSettings() {
@@ -47,6 +47,13 @@ export function useFollowUps() {
   return useQuery({
     queryKey: ["assistant", "follow-ups"],
     queryFn: async () => (await api.get<FollowUp[]>("/assistant/follow-ups")).data,
+  });
+}
+
+export function useMoneyFromEmail() {
+  return useQuery({
+    queryKey: ["assistant", "money"],
+    queryFn: async () => (await api.get<MoneyOverview>("/assistant/money")).data,
   });
 }
 
@@ -137,8 +144,11 @@ export function useAssistantMutations() {
   });
   const sync = useMutation({
     mutationFn: async (id: number) =>
-      (await api.post<{ queued: boolean; new: number; triaged: number; error: string | null }>(`/assistant/accounts/${id}/sync`)).data,
-    onSuccess: () => refresh("accounts", "inbox", "follow-ups", "actions"),
+      (await api.post<{ queued: boolean; new: number; triaged: number; receipts_matched?: number; error: string | null }>(`/assistant/accounts/${id}/sync`)).data,
+    onSuccess: () => {
+      refresh("accounts", "inbox", "follow-ups", "actions", "money");
+      queryClient.invalidateQueries({ queryKey: ["transactions"] });
+    },
   });
   const disconnect = useMutation({
     mutationFn: async (id: number) => (await api.delete(`/assistant/accounts/${id}`)).data,
@@ -152,5 +162,10 @@ export function useAssistantMutations() {
     },
   });
 
-  return { updateSettings, approve, reject, editDraft, draft, markDone, connectGmail, sync, disconnect, makeBriefing };
+  const dismissMoney = useMutation({
+    mutationFn: async (id: number) => (await api.post<MoneyItem>(`/assistant/money/${id}/dismiss`)).data,
+    onSuccess: () => refresh("money"),
+  });
+
+  return { updateSettings, approve, reject, editDraft, draft, markDone, connectGmail, sync, disconnect, makeBriefing, dismissMoney };
 }

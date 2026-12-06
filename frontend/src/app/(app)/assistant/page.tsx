@@ -12,6 +12,8 @@ import {
 import { errorMessage } from "@/lib/format";
 import type { AssistantEmail, ConnectedAccount } from "@/lib/types";
 import ActionRow from "@/components/assistant/ActionRow";
+import MoneySection from "@/components/assistant/MoneySection";
+import RichText from "@/components/assistant/RichText";
 import { ago } from "@/components/assistant/time";
 
 const GMAIL_NOTICE: Record<string, { text: string; ok: boolean }> = {
@@ -121,7 +123,7 @@ function AccountRow({ account }: { account: ConnectedAccount }) {
   };
   const syncIt = () => run(async () => {
     const r = await sync.mutateAsync(account.id);
-    setNote(r.queued ? "Syncing in the background" : r.error ? "" : `${r.new} new, ${r.triaged} sorted`);
+    setNote(r.queued ? "Syncing in the background" : r.error ? "" : `${r.new} new, ${r.triaged} sorted${r.receipts_matched ? `, ${r.receipts_matched} receipts matched` : ""}`);
   });
   const disconnectIt = () => {
     if (!window.confirm(`Disconnect ${account.account_email}? Finora will forget the emails it read from it.`)) return;
@@ -276,7 +278,7 @@ export default function AssistantPage() {
             <div className="card px-4 py-3">
               {briefing.data ? (
                 <>
-                  <p className="text-sm whitespace-pre-line">{briefing.data.content}</p>
+                  <div className="text-sm"><RichText text={briefing.data.content} /></div>
                   <p className="text-xs text-faint mt-2">{ago(briefing.data.created_at)}</p>
                 </>
               ) : (
@@ -312,6 +314,8 @@ export default function AssistantPage() {
             )}
           </section>
         )}
+
+        {hasAccount && <MoneySection />}
 
         {(followUps.data?.length ?? 0) > 0 && (
           <section className="flex flex-col gap-2">

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import actions as action_log
-from app.core import alerts, bank_import
+from app.core import alerts, bank_import, money
 from app.integrations import deepseek, google
 from app.models.email_import import ImportedTransaction
 from app.models.assistant import (
@@ -71,6 +71,7 @@ async def sync_account(db: AsyncSession, account: ConnectedAccount) -> dict:
     user = await db.get(User, account.user_id)
     prefs = await settings_for(db, account.user_id)
     new = triaged = alerts_found = 0
+    receipts = {"read": 0, "matched": 0}
     try:
         ids = await google.list_message_ids(account, SYNC_QUERY, SYNC_LIMIT)
         known = set((await db.execute(
@@ -96,6 +97,10 @@ async def sync_account(db: AsyncSession, account: ConnectedAccount) -> dict:
         await db.flush()
         # Sort what arrived even when Gmail cut the run short
         triaged = await triage_pending(db, account.user_id, user.name if user else "the user")
+        try:
+            receipts = await money.process(db, account.user_id)
+        except deepseek.LLMNotConfigured:
+            pass
         account.status, account.last_error = "active", None
     except google.ReconnectNeeded as exc:
         account.status, account.last_error = "error", str(exc)[:500]
@@ -103,7 +108,8 @@ async def sync_account(db: AsyncSession, account: ConnectedAccount) -> dict:
         account.last_error = str(exc)[:500]
     account.last_sync_at = datetime.utcnow()
     await db.flush()
-    return {"new": new, "triaged": triaged, "transactions": alerts_found, "error": account.last_error}
+    return {"new": new, "triaged": triaged, "transactions": alerts_found, "receipts_matched": receipts["matched"],
+            "error": account.last_error}
 
 
 def _naira(amount: float) -> str:
@@ -241,6 +247,10 @@ async def make_briefing(db: AsyncSession, user: User, prefs: AssistantSettings) 
     if added:
         s = "" if added == 1 else "s"
         content = f"{content.rstrip()}\n\n{added} bank transaction{s} from your email {'was' if added == 1 else 'were'} added to Transactions since yesterday."
+    today = local_now(prefs).date()
+    soon = money.briefing_lines(await money.upcoming(db, user.id, today), today)
+    if soon:
+        content = f"{content.rstrip()}\n\nMoney coming up:\n" + "\n".join(f"- {line}" for line in soon)
     row = AssistantBriefing(user_id=user.id, local_date=local_date, content=content)
     db.add(row)
     needs = sum(1 for e in emails if e.needs_reply)

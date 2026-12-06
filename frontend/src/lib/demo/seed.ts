@@ -18,6 +18,7 @@ export interface DemoState {
     emails?: AssistantEmail[];
     briefing?: Briefing | null;
     chats?: Chat[];
+    moneyHidden?: number[];
   };
   nextId: number;
 }

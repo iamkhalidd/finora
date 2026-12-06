@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, field_validator
@@ -166,7 +166,8 @@ class SyncResult(BaseModel):
     queued: bool
     new: int = 0
     triaged: int = 0
-    transactions: int = 0  # bank alerts put in Transactions, To review
+    transactions: int = 0  # bank alerts put in Transactions
+    receipts_matched: int = 0  # receipts that filled in a transaction
     error: Optional[str] = None
 
 
@@ -197,3 +198,35 @@ class ChatOut(BaseModel):
 
 class ChatMessageIn(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
+
+
+class MoneyItemOut(BaseModel):
+    id: int
+    kind: str                      # receipt | bill
+    merchant: Optional[str] = None
+    amount: Optional[float] = None
+    currency: str = "NGN"
+    items: Optional[str] = None
+    paid_on: Optional[date] = None
+    due_on: Optional[date] = None
+    recurring: Optional[str] = None  # weekly | monthly | yearly
+    transaction_id: Optional[int] = None
+    status: str
+    email_id: int
+
+
+class SubscriptionOut(MoneyItemOut):
+    next_charge: Optional[date] = None
+    per_month: float = 0
+
+
+class UpcomingOut(MoneyItemOut):
+    when: date
+    what: str                      # bill | renewal
+
+
+class MoneyOverview(BaseModel):
+    upcoming: List[UpcomingOut]
+    subscriptions: List[SubscriptionOut]
+    monthly_total: float           # naira subscriptions, per month
+    receipts: List[MoneyItemOut]

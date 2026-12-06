@@ -7,7 +7,7 @@ from sqlalchemy import and_, delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import get_current_user
 from app.core import actions as action_log
-from app.core import agent, mail
+from app.core import agent, mail, money
 from app.core.config import settings
 from app.core.crypto import encryption_configured
 from app.core.queue import enqueue, redis_configured, worker_heartbeat
@@ -20,7 +20,7 @@ from app.models.user import User
 from app.schemas.assistant import (
     ActionEdit, AssistantActionOut, AssistantSettingsOut, AssistantSettingsUpdate, AssistantStatus,
     BriefingOut, ChatMessageIn, ChatOut, ChatSummaryOut, ConnectedAccountOut, DraftRequest, EmailOut,
-    FollowUpOut, SyncResult,
+    FollowUpOut, MoneyItemOut, MoneyOverview, SyncResult,
 )
 
 router = APIRouter()
@@ -279,6 +279,21 @@ async def draft(
 @router.get("/follow-ups", response_model=List[FollowUpOut])
 async def list_follow_ups(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     return await mail.follow_ups(db, user.id)
+
+
+@router.get("/money", response_model=MoneyOverview)
+async def money_overview(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    """Bills and renewals coming up, subscriptions, and receipts read from email."""
+    prefs = await mail.settings_for(db, user.id)
+    return await money.overview(db, user.id, mail.local_now(prefs).date())
+
+
+@router.post("/money/{item_id}/dismiss", response_model=MoneyItemOut)
+async def money_dismiss(item_id: int, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    item = await money.dismiss(db, user.id, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return money.item_dict(item)
 
 
 @router.get("/briefing", response_model=Optional[BriefingOut])

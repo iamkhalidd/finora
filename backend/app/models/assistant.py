@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, ForeignKey, UniqueConstraint, JSON
+from sqlalchemy import Column, Integer, String, Text, Boolean, Date, DateTime, Float, ForeignKey, UniqueConstraint, JSON
 from app.db.base_class import Base
 
 
@@ -126,4 +126,27 @@ class AssistantChatMessage(Base):
     tool_name = Column(String(48), nullable=True)
     action_id = Column(Integer, ForeignKey("assistant_actions.id", ondelete="SET NULL"), nullable=True)
     is_error = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class MoneyItem(Base):
+    """Money read from an email: a receipt (paid), a bill (to pay) or a renewal notice.
+    Receipts are matched to the bank transaction they belong to; recurring ones are
+    the user's subscriptions."""
+    __tablename__ = "assistant_money_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    email_id = Column(Integer, ForeignKey("assistant_emails.id", ondelete="CASCADE"), unique=True, nullable=False)
+    kind = Column(String(16), nullable=False)               # receipt | bill | none (email had no money in it)
+    merchant = Column(String(120), nullable=True)
+    amount = Column(Float, nullable=True)
+    currency = Column(String(8), nullable=True)
+    items = Column(String(300), nullable=True)              # what was bought / what the bill is for
+    paid_on = Column(Date, nullable=True)
+    due_on = Column(Date, nullable=True)                    # bills: when payment is due
+    recurring = Column(String(8), nullable=True)            # weekly | monthly | yearly
+    renews_on = Column(Date, nullable=True)                 # next charge, when the email says so
+    transaction_id = Column(Integer, ForeignKey("transactions.id", ondelete="SET NULL"), nullable=True)
+    status = Column(String(12), nullable=False, default="open")  # open | matched | dismissed
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

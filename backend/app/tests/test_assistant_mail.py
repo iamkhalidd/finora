@@ -138,7 +138,7 @@ async def test_sync_triage_draft_and_send(auth_client, configured, monkeypatch):
     await auth_client.put("/api/v1/assistant/settings", json={"excluded_senders": ["clinic.com"]})
 
     res = await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")
-    assert res.json() == {"queued": False, "new": 3, "triaged": 2, "transactions": 0, "error": None}
+    assert res.json() == {"queued": False, "new": 3, "triaged": 2, "transactions": 0, "receipts_matched": 0, "error": None}
     # A second sync finds nothing new
     assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["new"] == 0
 
@@ -274,7 +274,7 @@ async def test_sync_survives_rate_limit_and_pages(auth_client, configured, monke
 
     # Cut short by Gmail: keeps and sorts what it got, no error shown
     assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json() == \
-        {"queued": False, "new": 2, "triaged": 2, "transactions": 0, "error": None}
+        {"queued": False, "new": 2, "triaged": 2, "transactions": 0, "receipts_matched": 0, "error": None}
     # Next runs pick up the rest, a few at a time
     assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["new"] == 3
     assert (await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")).json()["new"] == 0
