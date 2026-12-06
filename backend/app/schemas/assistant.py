@@ -294,3 +294,27 @@ class TaskUpdate(BaseModel):
     @classmethod
     def _time(cls, v: Optional[str]) -> Optional[str]:
         return _check_time(v)
+
+
+class PushKeys(BaseModel):
+    p256dh: str = Field(min_length=1, max_length=200)
+    auth: str = Field(min_length=1, max_length=100)
+
+
+class PushSubscriptionIn(BaseModel):
+    endpoint: str = Field(min_length=1, max_length=1000)
+    keys: PushKeys
+
+
+class PushEndpointIn(BaseModel):
+    endpoint: str = Field(min_length=1, max_length=1000)
+
+
+class PushStatus(BaseModel):
+    configured: bool
+    public_key: Optional[str] = None
+    devices: int = 0
+
+
+class PushTestResult(BaseModel):
+    sent: int

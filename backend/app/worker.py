@@ -10,7 +10,7 @@ from datetime import datetime
 from arq import cron
 from sqlalchemy import and_, select
 from app.core import actions as action_log
-from app.core import mail
+from app.core import mail, push, tasks
 from app.core.config import settings
 from app.core.queue import HEARTBEAT_KEY, redis_settings
 from app.db.session import async_session_maker
@@ -96,13 +96,23 @@ async def briefings(ctx) -> int:
                 for account in accounts:
                     await mail.sync_account(db, account)
                 user = await db.get(User, prefs.user_id)
-                await mail.make_briefing(db, user, prefs)
+                brief = await mail.make_briefing(db, user, prefs)
+                await push.send(db, prefs.user_id, "Your morning briefing", brief.content.splitlines()[0][:200],
+                                url="/assistant", tag="briefing")
                 await db.commit()
                 made += 1
             except Exception:  # noqa: BLE001
                 await db.rollback()
                 log.exception("briefing failed for user %s", prefs.user_id)
     return made
+
+
+async def send_reminders(ctx) -> int:
+    """Every minute: push reminders that are due to the user's phone or computer."""
+    async with async_session_maker() as db:
+        sent = await tasks.push_reminders(db)
+        await db.commit()
+    return sent
 
 
 async def heartbeat(ctx) -> None:
@@ -117,6 +127,7 @@ class WorkerSettings:
     functions = [execute_action, sync_account, read_old_receipts]
     cron_jobs = [
         cron(heartbeat, second=0),  # every minute
+        cron(send_reminders, second=5, timeout=50),
         cron(sync_all, minute={0, 15, 30, 45}, timeout=600),
         cron(briefings, minute=set(range(2, 60, 5)), timeout=600),
     ]

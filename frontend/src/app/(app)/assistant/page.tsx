@@ -15,6 +15,7 @@ import ActionRow from "@/components/assistant/ActionRow";
 import CalendarSection from "@/components/assistant/CalendarSection";
 import MoneySection from "@/components/assistant/MoneySection";
 import TasksSection from "@/components/assistant/TasksSection";
+import NotificationsCard from "@/components/assistant/NotificationsCard";
 import RichText from "@/components/assistant/RichText";
 import { ago } from "@/components/assistant/time";
 
@@ -324,6 +325,7 @@ export default function AssistantPage() {
 
         {hasAccount && <CalendarSection />}
 
+        <NotificationsCard />
         <TasksSection />
 
         {waiting.length > 0 && (

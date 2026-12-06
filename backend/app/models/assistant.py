@@ -168,3 +168,17 @@ class Task(Base):
     email_id = Column(Integer, ForeignKey("assistant_emails.id", ondelete="SET NULL"), unique=True, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     done_at = Column(DateTime, nullable=True)
+
+
+class PushSubscription(Base):
+    """A browser (phone or computer) that agreed to get push notifications."""
+    __tablename__ = "assistant_push_subscriptions"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)
+    endpoint = Column(String(1000), unique=True, nullable=False)
+    p256dh = Column(String(200), nullable=False)
+    auth = Column(String(100), nullable=False)
+    user_agent = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    last_used_at = Column(DateTime, nullable=True)

@@ -14,3 +14,4 @@ python-multipart==0.0.9
 email-validator==2.2.0
 arq==0.26.3
 tzdata==2025.2
+pywebpush==2.5.0

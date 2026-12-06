@@ -18,13 +18,6 @@ function dueLabel(d: string): string {
   return day(d).toLocaleDateString("en-NG", { weekday: "short", day: "numeric", month: "short" });
 }
 
-/** Ask once for browser notifications, from a click, so reminders can pop up. */
-export function askToNotify() {
-  if (typeof Notification !== "undefined" && Notification.permission === "default") {
-    Notification.requestPermission().catch(() => undefined);
-  }
-}
-
 function TaskRow({ task }: { task: Task }) {
   const { updateTask } = useAssistantMutations();
   const done = task.status === "done";
@@ -87,7 +80,6 @@ export default function TasksSection() {
     e.preventDefault();
     if (!title.trim()) return;
     setError("");
-    if (time) askToNotify();
     try {
       await addTask.mutateAsync({ title: title.trim(), due_on: due || null, remind_time: time || null });
       setTitle("");

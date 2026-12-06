@@ -5,6 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import Icon from "@/components/ui/Icon";
 import { useAssistantMutations } from "@/hooks/useAssistant";
 import { api } from "@/lib/api";
+import { showLocal } from "@/lib/push";
 import type { Task } from "@/lib/types";
 
 const EVERY = 60_000;
@@ -27,9 +28,8 @@ export default function ReminderWatcher() {
         if (stopped || !found.length) return;
         setDue((now) => [...now, ...found.filter((t) => !now.some((n) => n.id === t.id))]);
         queryClient.invalidateQueries({ queryKey: ["assistant", "tasks"] });
-        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-          found.forEach((t) => new Notification("Reminder", { body: t.title, tag: `task-${t.id}` }));
-        }
+        // In a background tab the pop-up isn't seen: show a system notification too
+        if (document.visibilityState === "hidden") found.forEach((t) => showLocal(t.title, "Reminder", `task-${t.id}`));
       } catch {
         // offline, signed out or the assistant isn't set up: try again next minute
       }

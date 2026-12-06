@@ -409,6 +409,7 @@ function route(method: string, path: string, params: Record<string, string>, bod
       }
       return demoMoney(hidden).overview;
     }
+    if (seg[1] === "push") return { configured: false, public_key: null, devices: 0 };
     if (seg[1] === "tasks") {
       const tasks = (a.tasks ??= demoTasks(newId));
       const today = toLocalISO(new Date()).slice(0, 10);

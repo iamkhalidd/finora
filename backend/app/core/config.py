@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
     DEEPSEEK_FAST_MODEL: str = "deepseek-flash"    # triage, summaries, briefing
     DEEPSEEK_SMART_MODEL: str = "deepseek-v4-pro"  # reply drafts
+    # Web push (reminders on the phone or desktop while Finora is closed). Generate the pair with
+    # python scripts/vapid_keys.py. Both unset = push is off and reminders only show in the app.
+    VAPID_PUBLIC_KEY: str = ""
+    VAPID_PRIVATE_KEY: str = ""
+    # Who push services can contact about this sender: a mailto: or https: URL. Defaults to FRONTEND_URL.
+    VAPID_SUBJECT: str = ""
 
     @property
     def google_redirect_uri(self) -> str:

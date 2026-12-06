@@ -1,13 +1,13 @@
 from datetime import datetime, timedelta
 from typing import List, Optional
 from urllib.parse import urlencode
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy import and_, delete as sa_delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.deps import get_current_user
 from app.core import actions as action_log
-from app.core import agent, mail, money, schedule, tasks
+from app.core import agent, mail, money, push, schedule, tasks
 from app.core.config import settings
 from app.core.crypto import encryption_configured
 from app.core.queue import enqueue, redis_configured, worker_heartbeat
@@ -21,6 +21,7 @@ from app.schemas.assistant import (
     ActionEdit, AssistantActionOut, CalendarOut, AssistantSettingsOut, AssistantSettingsUpdate, AssistantStatus,
     BriefingOut, ChatMessageIn, ChatOut, ChatSummaryOut, ConnectedAccountOut, DraftRequest, EmailOut,
     FollowUpOut, MoneyItemOut, MoneyOverview, SyncResult, TaskIn, TaskOut, TaskUpdate,
+    PushEndpointIn, PushStatus, PushSubscriptionIn, PushTestResult,
 )
 
 router = APIRouter()
@@ -369,6 +370,42 @@ async def update_task(
 async def due_reminders(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     """Reminders that are due now. Each one is handed out once, so the app can show it."""
     return await _task_out(db, user, await tasks.claim_reminders(db, user.id))
+
+
+# --- Push notifications -----------------------------------------------------
+
+@router.get("/push", response_model=PushStatus)
+async def push_status(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    if not push.configured():
+        return PushStatus(configured=False)
+    return PushStatus(configured=True, public_key=settings.VAPID_PUBLIC_KEY, devices=len(await push.devices(db, user.id)))
+
+
+@router.post("/push/subscribe", response_model=PushStatus)
+async def push_subscribe(
+    body: PushSubscriptionIn, request: Request, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user),
+):
+    if not push.configured():
+        raise HTTPException(status_code=503, detail="Notifications aren't set up on the server yet")
+    try:
+        await push.subscribe(db, user.id, body.endpoint, body.keys.p256dh, body.keys.auth, request.headers.get("user-agent"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return PushStatus(configured=True, public_key=settings.VAPID_PUBLIC_KEY, devices=len(await push.devices(db, user.id)))
+
+
+@router.post("/push/unsubscribe", response_model=PushStatus)
+async def push_unsubscribe(body: PushEndpointIn, db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    await push.unsubscribe(db, user.id, body.endpoint)
+    return PushStatus(configured=push.configured(), public_key=settings.VAPID_PUBLIC_KEY or None,
+                      devices=len(await push.devices(db, user.id)))
+
+
+@router.post("/push/test", response_model=PushTestResult)
+async def push_test(db: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
+    sent = await push.send(db, user.id, "Finora", "Notifications work. Reminders will show up like this.",
+                           url="/assistant", tag="test")
+    return PushTestResult(sent=sent)
 
 
 @router.get("/money", response_model=MoneyOverview)

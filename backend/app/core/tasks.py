@@ -13,8 +13,9 @@ from typing import Iterable, Optional
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core import push
 from app.integrations.deepseek import TASK_CATEGORIES
-from app.models.assistant import EmailMessage, Task
+from app.models.assistant import EmailMessage, PushSubscription, Task
 
 STATUSES = {"open", "done", "dismissed"}
 DONE_SHOWN = timedelta(days=3)    # ticked tasks stay in the list this long
@@ -178,3 +179,28 @@ def briefing_lines(tasks: Iterable[Task], today: date, tz_name: str) -> list[str
             lines.append((2, t.due_on, f"{t.title} (due {t.due_on:%a %d %b})"))
     lines.sort(key=lambda x: (x[0], x[1]))
     return [text for _, _, text in lines[:BRIEFING_MAX]]
+
+
+async def push_reminders(db: AsyncSession, now: Optional[datetime] = None) -> int:
+    """Send due reminders to the devices of users who turned notifications on.
+
+    Users without a device keep theirs for the app to show. When no device takes a
+    reminder, it is handed back so the app still shows it next time it is open.
+    """
+    if not push.configured():
+        return 0
+    now = now or datetime.utcnow()
+    user_ids = list((await db.execute(select(Task.user_id).where(and_(
+        Task.status == "open", Task.remind_at.is_not(None), Task.remind_at <= now, Task.reminded_at.is_(None),
+        Task.user_id.in_(select(PushSubscription.user_id)),
+    )).distinct())).scalars())
+    sent = 0
+    for user_id in user_ids:
+        for task in await claim_reminders(db, user_id, now):
+            body = f"Due {task.due_on:%a %d %b}" if task.due_on and task.due_on > now.date() else "Tap to open your list"
+            if await push.send(db, user_id, task.title, body, url="/assistant", tag=f"task-{task.id}"):
+                sent += 1
+            else:
+                task.reminded_at = None
+    await db.flush()
+    return sent
