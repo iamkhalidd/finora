@@ -10,7 +10,7 @@ import { EmptyState, ErrorState, SkeletonRows } from "@/components/ui/States";
 import TransactionRow from "@/components/TransactionRow";
 import TransactionTabs from "@/components/TransactionTabs";
 import { useTransactions } from "@/hooks/useTransactions";
-import { categoryIcon } from "@/lib/categories";
+import { categoryIcon, isTransfer } from "@/lib/categories";
 import { currentMonth, dayHeading, naira } from "@/lib/format";
 import type { Transaction, TxType } from "@/lib/types";
 
@@ -43,8 +43,10 @@ export default function TransactionsPage() {
     return [...map.entries()];
   }, [visible]);
 
-  const totalIn = visible.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0);
-  const totalOut = visible.filter((t) => t.type === "expense").reduce((s, t) => s + t.amount, 0);
+  // Transfers between your own accounts are listed but not counted
+  const counted = visible.filter((t) => !isTransfer(t));
+  const totalIn = counted.filter((t) => t.type === "income").reduce((s, t) => s + t.amount, 0);
+  const totalOut = counted.filter((t) => t.type === "expense").reduce((s, t) => s + t.amount, 0);
 
   return (
     <>
@@ -131,7 +133,7 @@ export default function TransactionsPage() {
             {/* Phones: grouped by day */}
             <div className="flex flex-col gap-3 lg:hidden">
               {groups.map(([day, txs]) => {
-                const dayNet = txs.reduce((s, t) => s + (t.type === "income" ? t.amount : -t.amount), 0);
+                const dayNet = txs.reduce((s, t) => s + (isTransfer(t) ? 0 : t.type === "income" ? t.amount : -t.amount), 0);
                 return (
                   <section key={day}>
                     <div className="flex justify-between px-1 mb-1.5 mt-1 text-xs font-bold text-muted">
@@ -158,7 +160,7 @@ export default function TransactionsPage() {
                 </thead>
                 <tbody className="divide-y divide-line">
                   {visible.map((tx) => {
-                    const income = tx.type === "income";
+                    const income = tx.type === "income" && !isTransfer(tx);
                     return (
                       <tr
                         key={tx.id}
@@ -175,8 +177,8 @@ export default function TransactionsPage() {
                           </Link>
                         </td>
                         <td className="px-4 py-3 text-muted max-w-[280px] truncate">{tx.notes}</td>
-                        <td className={`px-4 py-3 text-right font-bold tabular-nums whitespace-nowrap ${income ? "text-income" : ""}`}>
-                          {income ? "+" : "-"}{naira(tx.amount)}
+                        <td className={`px-4 py-3 text-right font-bold tabular-nums whitespace-nowrap ${income ? "text-income" : isTransfer(tx) ? "text-muted" : ""}`}>
+                          {tx.type === "income" ? "+" : "-"}{naira(tx.amount)}
                         </td>
                       </tr>
                     );

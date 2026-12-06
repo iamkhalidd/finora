@@ -23,7 +23,7 @@ from app.models.assistant import (
     AssistantAction, AssistantChat, AssistantChatMessage, ConnectedAccount, EmailMessage,
 )
 from app.models.budget import Budget
-from app.models.transaction import Transaction
+from app.models.transaction import TRANSFER, Transaction
 from app.models.user import User
 
 log = logging.getLogger(__name__)
@@ -291,7 +291,8 @@ async def spending_summary(ctx: Ctx, args: dict):
     end = _date(args.get("end_date"), now) + timedelta(days=1)
     rows = (await ctx.db.execute(
         select(Transaction.type, Transaction.category, func.sum(Transaction.amount), func.count())
-        .where(and_(Transaction.user_id == ctx.user.id, Transaction.date >= start, Transaction.date < end))
+        .where(and_(Transaction.user_id == ctx.user.id, Transaction.date >= start, Transaction.date < end,
+                    Transaction.category != TRANSFER))  # moves between own accounts
         .group_by(Transaction.type, Transaction.category)
     )).all()
     income = sum(float(total or 0) for kind, _, total, _ in rows if kind == "income")
@@ -321,7 +322,7 @@ async def get_budgets(ctx: Ctx, args: dict):
     end = datetime(start.year + (start.month == 12), start.month % 12 + 1, 1)
     spent = dict((await ctx.db.execute(
         select(Transaction.category, func.sum(Transaction.amount)).where(and_(
-            Transaction.user_id == ctx.user.id, Transaction.type == "expense",
+            Transaction.user_id == ctx.user.id, Transaction.type == "expense", Transaction.category != TRANSFER,
             Transaction.date >= start, Transaction.date < end,
         )).group_by(Transaction.category)
     )).all())

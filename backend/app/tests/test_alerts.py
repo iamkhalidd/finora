@@ -336,3 +336,30 @@ def test_real_moniepoint_values_under_labels():
     assert (a.amount, a.type, a.bank) == (300.0, "expense", "Moniepoint")  # not the 131.26 balance
     assert a.description.startswith("TRANSFER TO ADA OBI Guaranty Trust Bank")
     assert a.occurred_at == datetime(2026, 12, 5, 15, 51, 4)
+
+
+def test_own_account_transfers():
+    from app.core.bank_import import is_own_transfer
+    me = "Khalid Adebiyi"
+    assert is_own_transfer("VIA GTW OWN ACCOUNT TRANSFER", me)
+    assert is_own_transfer("VIRTUAL CARD TOPUP OWN ACCOUNT TRANSFER", me)
+    assert is_own_transfer("ALAT NIP TRANSFER TO ADEBIYI  KHALID ADEDOLAPO FR", me)
+    assert is_own_transfer("TRANSFER TO ADEBIYI KHALID ADEDOLAPO Guaranty Trust Bank", me)
+    assert not is_own_transfer("TRANSFER TO KHALID MUSA", me)  # one shared word isn't enough
+    assert not is_own_transfer("WEB PUR CHOWDECK LAGOS", me)
+    assert not is_own_transfer("TRANSFER TO ADEBIYI KHALID", "Khalid")  # a one-word name can't tell
+    assert not is_own_transfer(None, me)
+
+
+async def test_transfers_are_listed_but_not_counted(auth_client):
+    for body in (
+        {"amount": 5000, "type": "expense", "category": "Food & Groceries", "date": "2026-12-03T10:00:00"},
+        {"amount": 90000, "type": "income", "category": "Salary", "date": "2026-12-03T10:00:00"},
+        {"amount": 100000, "type": "expense", "category": "Transfer", "date": "2026-12-03T11:00:00"},
+        {"amount": 100000, "type": "income", "category": "Transfer", "date": "2026-12-03T11:00:00"},
+    ):
+        assert (await auth_client.post("/api/v1/transactions/", json=body)).status_code in (200, 201)
+    assert len((await auth_client.get("/api/v1/transactions/")).json()) == 4
+    summary = (await auth_client.get("/api/v1/transactions/summary", params={"month": "2026-12"})).json()
+    assert (summary["total_income"], summary["total_expenses"]) == (90000, 5000)
+    assert [c["name"] for c in summary["categories"]] == ["Food & Groceries"]

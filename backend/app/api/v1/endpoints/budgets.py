@@ -7,7 +7,7 @@ from app.db.session import get_db
 from app.api.v1.deps import get_current_user
 from app.models.user import User
 from app.models.budget import Budget
-from app.models.transaction import Transaction
+from app.models.transaction import TRANSFER, Transaction
 from app.schemas.budget import BudgetCreate, BudgetUpdate, Budget as BudgetSchema
 
 router = APIRouter()
@@ -21,6 +21,7 @@ async def _spent_by_category(db: AsyncSession, user: User, month: Optional[str])
             and_(
                 Transaction.user_id == user.id,
                 Transaction.type == "expense",
+                Transaction.category != TRANSFER,
                 Transaction.date >= start,
                 Transaction.date < end,
             )

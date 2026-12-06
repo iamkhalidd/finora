@@ -5,12 +5,14 @@ user pastes, and the connected Gmail account during sync. Nothing becomes a real
 transaction until the user approves it.
 """
 import hashlib
+import re
 from typing import Optional
 from sqlalchemy import and_, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import alerts
 from app.models.email_import import ImportedTransaction
-from app.models.transaction import Transaction
+from app.models.transaction import TRANSFER, Transaction
+from app.models.user import User
 
 
 async def suggest_category(db: AsyncSession, user_id: int, tx_type: str, key: Optional[str],
@@ -76,12 +78,33 @@ async def store_alert(
 FALLBACK_CATEGORY = {"expense": "Others", "income": "Other Income"}
 
 
+OWN_ACCOUNT = re.compile(r"\bown\s+account\b", re.I)
+
+
+def is_own_transfer(description: Optional[str], user_name: Optional[str]) -> bool:
+    """Money between the user's own accounts: "OWN ACCOUNT TRANSFER", or the user's own
+    name (two or more of its words) in the narration, e.g. "TRANSFER TO ADEBIYI KHALID"."""
+    if not description:
+        return False
+    if OWN_ACCOUNT.search(description):
+        return True
+    words = {w for w in re.findall(r"[a-z]{3,}", description.lower())}
+    names = {w for w in re.findall(r"[a-z]{3,}", (user_name or "").lower())}
+    return len(names) >= 2 and len(names & words) >= 2
+
+
 async def record(db: AsyncSession, item: ImportedTransaction) -> Transaction:
     """Add a waiting alert to the transactions now. The category is the suggestion, or
-    Others / Other Income for the user to change later."""
+    Others / Other Income for the user to change later. Moves between the user's own
+    accounts become Transfer, which isn't counted as income or spending."""
+    user = await db.get(User, item.user_id)
+    if is_own_transfer(item.description, user.name if user else None):
+        category = TRANSFER
+    else:
+        category = item.suggested_category or FALLBACK_CATEGORY.get(item.type, "Others")
     tx = Transaction(
         user_id=item.user_id, amount=item.amount, type=item.type,
-        category=item.suggested_category or FALLBACK_CATEGORY.get(item.type, "Others"),
+        category=category,
         notes=(item.description or "")[:200] or None, date=item.occurred_at or alerts.wat_now(),
     )
     db.add(tx)

@@ -43,8 +43,16 @@ const LEGACY: Record<string, string> = {
   "Savings": "savings",
 };
 
+/** Money moved between your own accounts. Listed, but not counted as income or spending. */
+export const TRANSFER = "Transfer";
+const TRANSFER_CATEGORY: Category = { name: TRANSFER, icon: "sync_alt", hint: "Between your own accounts" };
+
+export function isTransfer(tx: { category: string }) {
+  return tx.category === TRANSFER;
+}
+
 const BY_NAME = new Map(
-  [...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES].map((c) => [c.name, c])
+  [...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES, TRANSFER_CATEGORY].map((c) => [c.name, c])
 );
 
 export function categoryIcon(name: string): string {
@@ -52,7 +60,7 @@ export function categoryIcon(name: string): string {
 }
 
 export function categoriesFor(type: TxType): Category[] {
-  return type === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+  return [...(type === "income" ? INCOME_CATEGORIES : EXPENSE_CATEGORIES), TRANSFER_CATEGORY];
 }
 
 // Sender domains for the Gmail forwarding filter (mirrors BANK_DOMAINS in backend/app/core/alerts.py)

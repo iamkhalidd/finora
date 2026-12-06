@@ -6,7 +6,7 @@ from app.core.dates import month_range, to_naive
 from app.db.session import get_db
 from app.api.v1.deps import get_current_user
 from app.models.user import User
-from app.models.transaction import Transaction
+from app.models.transaction import TRANSFER, Transaction
 from app.schemas.transaction import (
     TransactionCreate, TransactionUpdate, Transaction as TransactionSchema, TransactionSummary,
 )
@@ -63,7 +63,8 @@ async def get_transactions_summary(
     )
 
     totals_res = await db.execute(
-        select(Transaction.type, func.sum(Transaction.amount)).where(in_month).group_by(Transaction.type)
+        select(Transaction.type, func.sum(Transaction.amount))
+        .where(and_(in_month, Transaction.category != TRANSFER)).group_by(Transaction.type)
     )
     totals = {t: float(v or 0) for t, v in totals_res.all()}
     total_income = totals.get("income", 0.0)
@@ -71,7 +72,7 @@ async def get_transactions_summary(
 
     cat_res = await db.execute(
         select(Transaction.category, func.sum(Transaction.amount))
-        .where(and_(in_month, Transaction.type == "expense"))
+        .where(and_(in_month, Transaction.type == "expense", Transaction.category != TRANSFER))
         .group_by(Transaction.category)
         .order_by(func.sum(Transaction.amount).desc())
     )

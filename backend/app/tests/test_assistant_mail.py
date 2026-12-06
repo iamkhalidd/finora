@@ -419,3 +419,24 @@ async def test_alerts_read_by_the_old_reader_are_read_again(auth_client, configu
         rows = (await db.execute(select(ImportedTransaction.dedupe_key, ImportedTransaction.description))).all()
     assert {k for k, _ in rows} >= {"kept"} and "old-wrong" not in {k for k, _ in rows}
     assert "TRF/BOLT TECHNOLOGY/LAGOS" in {d for _, d in rows}
+
+
+async def test_alert_between_own_accounts_is_a_transfer(auth_client, configured, monkeypatch):
+    account_id = await _connect(auth_client, monkeypatch)
+    async with async_session_maker() as db:
+        (await db.get(User, 1)).name = "Ada Obi"
+        await db.commit()
+    from app.tests.test_alerts import ALAT_2026
+    alert = html_raw("a1", "ALAT <no-reply@alat.ng>", "Your ALAT Account Has Been Debited", ALAT_2026)
+
+    async def fake_list(account, query, limit):
+        return ["a1"]
+
+    async def fake_get(account, gid):
+        return alert
+
+    monkeypatch.setattr(google, "list_message_ids", fake_list)
+    monkeypatch.setattr(google, "get_message", fake_get)
+    await auth_client.post(f"/api/v1/assistant/accounts/{account_id}/sync")
+    txs = (await auth_client.get("/api/v1/transactions/")).json()
+    assert [(t["category"], t["amount"]) for t in txs] == [("Transfer", 1000.0)]

@@ -1,4 +1,5 @@
 import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from "axios";
+import { TRANSFER } from "@/lib/categories";
 import { toLocalISO } from "@/lib/format";
 import { estimatePnl, normalizePair } from "@/lib/trading";
 import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, Budget, Chat, ChatItem, ConnectedAccount, ImportedTransaction, Trade, Transaction } from "@/lib/types";
@@ -54,15 +55,15 @@ const toDate = (v: unknown) => (typeof v === "string" && v ? v.slice(0, 19) : to
 function spentByCategory(s: DemoState, month: string) {
   const out: Record<string, number> = {};
   for (const t of s.transactions) {
-    if (t.type === "expense" && t.date.startsWith(month)) out[t.category] = (out[t.category] ?? 0) + t.amount;
+    if (t.type === "expense" && t.category !== TRANSFER && t.date.startsWith(month)) out[t.category] = (out[t.category] ?? 0) + t.amount;
   }
   return out;
 }
 
 function summary(s: DemoState, month: string) {
   const inMonth = s.transactions.filter((t) => t.date.startsWith(month));
-  const total_income = inMonth.filter((t) => t.type === "income").reduce((a, t) => a + t.amount, 0);
-  const total_expenses = inMonth.filter((t) => t.type === "expense").reduce((a, t) => a + t.amount, 0);
+  const total_income = inMonth.filter((t) => t.type === "income" && t.category !== TRANSFER).reduce((a, t) => a + t.amount, 0);
+  const total_expenses = inMonth.filter((t) => t.type === "expense" && t.category !== TRANSFER).reduce((a, t) => a + t.amount, 0);
   const categories = Object.entries(spentByCategory(s, month))
     .sort((a, b) => b[1] - a[1])
     .map(([name, value]) => ({ name, value, percentage: total_expenses ? round2((value / total_expenses) * 100) : 0 }));

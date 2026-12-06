@@ -3,6 +3,9 @@ from sqlalchemy.orm import relationship
 from datetime import datetime
 from app.db.base_class import Base
 
+# Money moved between the user's own accounts: listed, but not income or spending
+TRANSFER = "Transfer"
+
 class Transaction(Base):
     __tablename__ = "transactions"
 
