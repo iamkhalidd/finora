@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { refreshMoney } from "@/hooks/refreshMoney";
 import type {
   AssistantAction, AssistantEmail, CalendarDays, AssistantSettings, AssistantStatus, Briefing, Chat, ChatSummary, ConnectedAccount,
   FollowUp, MoneyItem, MoneyOverview, Task,
@@ -164,7 +165,7 @@ export function useAssistantMutations() {
       (await api.post<{ queued: boolean; new: number; triaged: number; receipts_matched?: number; error: string | null }>(`/assistant/accounts/${id}/sync`)).data,
     onSuccess: () => {
       refresh("accounts", "inbox", "follow-ups", "actions", "money", "tasks");
-      queryClient.invalidateQueries({ queryKey: ["transactions"] });
+      refreshMoney(queryClient);
     },
   });
   const disconnect = useMutation({
@@ -181,7 +182,10 @@ export function useAssistantMutations() {
 
   const dismissMoney = useMutation({
     mutationFn: async (id: number) => (await api.post<MoneyItem>(`/assistant/money/${id}/dismiss`)).data,
-    onSuccess: () => refresh("money"),
+    onSuccess: () => {
+      refresh("money");
+      queryClient.invalidateQueries({ queryKey: ["insights"] }); // bills are set aside there
+    },
   });
 
   const addTask = useMutation({

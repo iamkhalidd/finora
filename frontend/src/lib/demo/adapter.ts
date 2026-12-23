@@ -2,7 +2,8 @@ import { AxiosError, type AxiosResponse, type InternalAxiosRequestConfig } from 
 import { TRANSFER } from "@/lib/categories";
 import { toLocalISO } from "@/lib/format";
 import { estimatePnl, normalizePair } from "@/lib/trading";
-import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, CalendarDays, CalendarEvent, Budget, Chat, ChatItem, ConnectedAccount, ImportedTransaction, MoneyItem, MoneyOverview, Subscription, Task, Trade, Transaction, UpcomingMoney } from "@/lib/types";
+import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, CalendarDays, CalendarEvent, Budget, Chat, ChatItem, ConnectedAccount, Goal, ImportedTransaction, MoneyItem, MoneyOverview, Subscription, Task, Trade, Transaction, UpcomingMoney } from "@/lib/types";
+import { demoInsights } from "./insights";
 import { DEMO_DATA } from "./mode";
 import { seedDemo, type DemoState, type StoredImport } from "./seed";
 
@@ -199,6 +200,8 @@ function route(method: string, path: string, params: Record<string, string>, bod
       let list = [...s.transactions].sort(byDateDesc);
       if (params.month) list = list.filter((t) => t.date.startsWith(params.month));
       if (params.type) list = list.filter((t) => t.type === params.type);
+      const q = params.q?.trim().toLowerCase();
+      if (q) list = list.filter((t) => t.category.toLowerCase().includes(q) || t.notes?.toLowerCase().includes(q));
       return params.limit ? list.slice(0, Number(params.limit)) : list;
     }
     const tx = s.transactions.find((t) => t.id === id);
@@ -238,6 +241,44 @@ function route(method: string, path: string, params: Record<string, string>, bod
     }
     b.limit = Number(body.limit);
     return withSpent(b);
+  }
+
+  if (seg[0] === "insights") {
+    const today = params.today || toLocalISO(new Date()).slice(0, 10);
+    const month = params.month || today.slice(0, 7);
+    const categoryOf = (text: string) => KEYWORDS.find(([re]) => re.test(text))?.[1] ?? null;
+    return demoInsights(s.transactions, month, today, demoMoney(s.assistant?.moneyHidden, 70).overview.upcoming, categoryOf);
+  }
+
+  if (seg[0] === "goals") {
+    const goals = (s.goals ??= demoGoals(newId));
+    const details = () => ({ name: String(body.name).trim().replace(/\s+/g, " "), target: Number(body.target), deadline: clean(body.deadline) });
+    if (!seg[1]) {
+      if (method === "get") return goals;
+      const goal: Goal = { id: newId(), ...details(), saved: 0, entries: [] };
+      goals.push(goal);
+      return goal;
+    }
+    const goal = goals.find((g) => g.id === id);
+    if (!goal) throw notFound("Goal");
+    if (method === "delete" && !seg[2]) {
+      s.goals = goals.filter((g) => g.id !== id);
+      return { detail: "Goal deleted successfully" };
+    }
+    if (seg[2] !== "entries") return Object.assign(goal, details());
+    if (method === "delete") {
+      const entry = goal.entries.find((e) => e.id === Number(seg[3]));
+      if (!entry) throw notFound("Entry");
+      if (round2(goal.saved - entry.amount) < 0) throw new HttpError(400, "Some of this money was taken out later. Remove that entry first");
+      goal.saved = round2(goal.saved - entry.amount);
+      goal.entries = goal.entries.filter((e) => e !== entry);
+      return goal;
+    }
+    const amount = Number(body.amount);
+    if (round2(goal.saved + amount) < 0) throw new HttpError(400, "That's more than you've saved for this goal");
+    goal.saved = round2(goal.saved + amount);
+    goal.entries = [{ id: newId(), amount, date: String(body.date) }, ...goal.entries].slice(0, 10);
+    return goal;
   }
 
   if (seg[0] === "trades") {
@@ -538,7 +579,7 @@ function route(method: string, path: string, params: Record<string, string>, bod
 type DemoAssistant = NonNullable<DemoState["assistant"]>;
 
 /** Receipts, bills and subscriptions "read from email" in the demo, dated around today. */
-function demoMoney(hidden: number[] = []) {
+function demoMoney(hidden: number[] = [], days = 7) {
   const iso = (days: number) => toLocalISO(new Date(Date.now() + days * 86400000)).slice(0, 10);
   const base = { currency: "NGN", items: null, paid_on: null, due_on: null, recurring: null, transaction_id: null, status: "open" as const };
   const all: MoneyItem[] = [
@@ -552,7 +593,7 @@ function demoMoney(hidden: number[] = []) {
   const subscriptions: Subscription[] = shown.filter((m) => m.recurring).map((m) => ({ ...m, next_charge: iso(m.id === -102 ? 2 : 18), per_month: m.amount ?? 0 }));
   const upcoming: UpcomingMoney[] = [
     ...shown.filter((m) => m.kind === "bill").map((m) => ({ ...m, when: m.due_on!, what: "bill" as const })),
-    ...subscriptions.filter((s) => s.next_charge! <= iso(7)).map((s) => ({ ...s, when: s.next_charge!, what: "renewal" as const })),
+    ...subscriptions.filter((s) => s.next_charge! <= iso(days)).map((s) => ({ ...s, when: s.next_charge!, what: "renewal" as const })),
   ].sort((x, y) => x.when.localeCompare(y.when));
   const overview: MoneyOverview = {
     upcoming, subscriptions,
@@ -560,6 +601,19 @@ function demoMoney(hidden: number[] = []) {
     receipts: shown.filter((m) => m.kind === "receipt"),
   };
   return { all, overview };
+}
+
+function demoGoals(newId: () => number): Goal[] {
+  const date = (days: number) => toLocalISO(new Date(Date.now() + days * 86400000)).slice(0, 10);
+  const goal = (name: string, target: number, deadline: string | null, amounts: [number, number][]): Goal => ({
+    id: newId(), name, target, deadline,
+    saved: amounts.reduce((sum, [amount]) => sum + amount, 0),
+    entries: amounts.map(([amount, ago]) => ({ id: newId(), amount, date: date(-ago) })),
+  });
+  return [
+    goal("Next year's rent", 1000000, date(200), [[80000, 6], [80000, 36], [100000, 67]]),
+    goal("New laptop", 650000, null, [[50000, 12], [-20000, 30], [215000, 58]]),
+  ];
 }
 
 function demoTasks(newId: () => number): Task[] {

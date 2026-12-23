@@ -14,9 +14,9 @@ import { getAccessToken } from "@/lib/auth";
 // The assistant chat lays itself out over the whole screen, keyboard included
 const FULL_SCREEN = [/\/new$/, /\/edit$/, /^\/transactions\/\d+$/, /^\/assistant\/chat/];
 // Dashboards and lists use the full desktop width; forms and settings stay one readable column
-const WIDE = [/^\/dashboard$/, /^\/transactions$/, /^\/imports$/, /^\/budgets$/, /^\/trades$/, /^\/trades\/stats$/, /^\/trades\/\d+$/];
+const WIDE = [/^\/dashboard$/, /^\/insights$/, /^\/goals$/, /^\/transactions$/, /^\/imports$/, /^\/budgets$/, /^\/trades$/, /^\/trades\/stats$/, /^\/trades\/\d+$/];
 // Screens with their own primary action don't need the floating "add" button
-const NO_FAB = [/^\/profile/, /^\/imports/, /^\/budgets/, /^\/assistant/];
+const NO_FAB = [/^\/profile/, /^\/imports/, /^\/budgets/, /^\/goals/, /^\/insights/, /^\/assistant/];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -39,7 +39,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <>
       <Sidebar />
-      <div className="lg:pl-64 min-h-screen pb-24 lg:pb-10">
+      <div className={`lg:pl-64 min-h-screen lg:pb-10 ${showFab ? "pb-40" : "pb-24"}`}>
         {demo && <DemoBanner />}
         <div className={`mx-auto lg:pt-4 ${WIDE.some((re) => re.test(pathname)) ? "max-w-xl lg:max-w-6xl lg:px-4" : "max-w-xl"}`}>{children}</div>
       </div>

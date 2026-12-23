@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { refreshMoney } from "@/hooks/refreshMoney";
 import type { ImportedTransaction, InboundAddress, TxType } from "@/lib/types";
 
 export function useImports() {
@@ -23,9 +24,7 @@ export function useImportMutations() {
   const queryClient = useQueryClient();
   const refreshAll = () => {
     queryClient.invalidateQueries({ queryKey: ["imports"] });
-    queryClient.invalidateQueries({ queryKey: ["transactions"] });
-    queryClient.invalidateQueries({ queryKey: ["summary"] });
-    queryClient.invalidateQueries({ queryKey: ["budgets"] });
+    refreshMoney(queryClient);
   };
 
   const approve = useMutation({

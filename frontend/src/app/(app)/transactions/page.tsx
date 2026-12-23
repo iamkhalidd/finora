@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import Icon from "@/components/ui/Icon";
@@ -9,9 +9,10 @@ import { MonthSwitcher, Segmented } from "@/components/ui/Controls";
 import { EmptyState, ErrorState, SkeletonRows } from "@/components/ui/States";
 import TransactionRow from "@/components/TransactionRow";
 import TransactionTabs from "@/components/TransactionTabs";
-import { useTransactions } from "@/hooks/useTransactions";
+import { SEARCH_LIMIT, useTransactions, useTransactionSearch } from "@/hooks/useTransactions";
 import { categoryIcon, isTransfer } from "@/lib/categories";
-import { currentMonth, dayHeading, naira } from "@/lib/format";
+import { downloadCsv, transactionsCsv } from "@/lib/csv";
+import { currentMonth, dayHeading, naira, todayInput } from "@/lib/format";
 import type { Transaction, TxType } from "@/lib/types";
 
 type Filter = "all" | TxType;
@@ -23,16 +24,27 @@ export default function TransactionsPage() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState("");
 
-  const { data, isLoading, isError, refetch } = useTransactions({ month });
+  // Typing looks through every month, not just the one on screen
+  const typed = search.trim();
+  const searching = typed !== "";
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(typed), 300);
+    return () => clearTimeout(timer);
+  }, [typed]);
 
-  const visible = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return (data ?? []).filter(
-      (t) =>
-        (filter === "all" || t.type === filter) &&
-        (!q || t.category.toLowerCase().includes(q) || t.notes?.toLowerCase().includes(q))
-    );
-  }, [data, filter, search]);
+  const monthly = useTransactions({ month });
+  const found = useTransactionSearch(query);
+  const { data, isError, refetch } = searching ? found : monthly;
+  const isLoading = !data && !isError;
+  // While a new search runs, the last one stays on screen; its totals and download would be wrong
+  const stale = searching && (query !== typed || found.isPlaceholderData);
+  const capped = searching && (data?.length ?? 0) >= SEARCH_LIMIT;
+
+  const visible = useMemo(() => (data ?? []).filter((t) => filter === "all" || t.type === filter), [data, filter]);
+
+  const exportCsv = () =>
+    downloadCsv(`finora-${searching ? `search-${todayInput()}` : month}.csv`, transactionsCsv(visible));
 
   const groups = useMemo(() => {
     const map = new Map<string, Transaction[]>();
@@ -53,14 +65,17 @@ export default function TransactionsPage() {
       <PageHeader
         title="Transactions"
         right={
-          <span className="lg:hidden">
-            <HeaderButton
-              icon={searchOpen ? "close" : "search"}
-              label="Search"
-              active={searchOpen}
-              onClick={() => { setSearchOpen(!searchOpen); setSearch(""); }}
-            />
-          </span>
+          <>
+            {visible.length > 0 && !stale && <HeaderButton icon="download" label="Download this list as a spreadsheet" onClick={exportCsv} />}
+            <span className="lg:hidden">
+              <HeaderButton
+                icon={searchOpen ? "close" : "search"}
+                label="Search"
+                active={searchOpen}
+                onClick={() => { setSearchOpen(!searchOpen); setSearch(""); }}
+              />
+            </span>
+          </>
         }
       />
 
@@ -71,12 +86,21 @@ export default function TransactionsPage() {
             autoFocus
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search category or note, e.g. Bolt"
+            placeholder="Search every month, e.g. Bolt"
+            aria-label="Search transactions"
             className="input lg:hidden"
           />
         )}
         <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
-          <div className="lg:w-64"><MonthSwitcher month={month} onChange={setMonth} /></div>
+          <div className="lg:w-64">
+            {searching ? (
+              <p className="py-2.5 text-sm font-bold text-center lg:text-left lg:px-1" role="status">
+                {isLoading || stale ? "Searching every month" : `${capped ? `Latest ${SEARCH_LIMIT}` : visible.length} match${visible.length === 1 ? "" : "es"} in all months`}
+              </p>
+            ) : (
+              <MonthSwitcher month={month} onChange={setMonth} />
+            )}
+          </div>
           <div className="lg:w-80">
             <Segmented<Filter>
               value={filter}
@@ -93,15 +117,21 @@ export default function TransactionsPage() {
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search category or note"
+              placeholder="Search every month"
               aria-label="Search transactions"
               className="input pl-11"
             />
           </div>
         </div>
 
+        {capped && !stale && (
+          <p className="text-sm text-warn font-semibold px-1">
+            There are more matches than fit here. The totals and the download cover only the latest {SEARCH_LIMIT}.
+          </p>
+        )}
+
         {!isLoading && visible.length > 0 && (
-          <div className="grid grid-cols-3 gap-2">
+          <div className={`grid grid-cols-3 gap-2 ${stale ? "opacity-50" : ""}`}>
             {[
               { label: "In", value: naira(totalIn), cls: "text-income" },
               { label: "Out", value: naira(totalOut), cls: "" },
@@ -122,10 +152,10 @@ export default function TransactionsPage() {
         ) : groups.length === 0 ? (
           <div className="card">
             <EmptyState
-              icon={search ? "search_off" : "receipt_long"}
-              title={search ? "No matches" : "Nothing logged this month"}
-              description={search ? "Try a different word." : "Add your income and expenses to see where your money goes."}
-              action={search ? undefined : { label: "Add transaction", onClick: () => router.push("/transactions/new") }}
+              icon={searching ? "search_off" : "receipt_long"}
+              title={searching ? "No matches" : "Nothing logged this month"}
+              description={searching ? "Try a different word." : "Add your income and expenses to see where your money goes."}
+              action={searching ? undefined : { label: "Add transaction", onClick: () => router.push("/transactions/new") }}
             />
           </div>
         ) : (

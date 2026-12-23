@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Icon from "./Icon";
-import { NAV_ITEMS, isActive } from "@/components/shell/nav";
+import { PHONE_ITEMS, isActive } from "@/components/shell/nav";
 import { useImports } from "@/hooks/useImports";
 
 export default function BottomNav() {
@@ -13,7 +13,7 @@ export default function BottomNav() {
   return (
     <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-surface/95 backdrop-blur-md border-t border-line pb-safe">
       <div className="max-w-xl mx-auto flex">
-        {NAV_ITEMS.map((item) => {
+        {PHONE_ITEMS.map((item) => {
           const active = isActive(pathname, item.match);
           const count = item.badge === "imports" ? toReview : 0;
           return (

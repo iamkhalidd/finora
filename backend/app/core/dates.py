@@ -12,6 +12,8 @@ def month_range(month: Optional[str]) -> tuple[str, datetime, datetime]:
     if month:
         try:
             start = datetime.strptime(month, "%Y-%m")
+            if not 2000 <= start.year <= 2100:
+                raise ValueError("year out of range")
         except ValueError:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

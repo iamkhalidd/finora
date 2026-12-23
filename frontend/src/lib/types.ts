@@ -270,3 +270,57 @@ export interface ChatItem {
 export interface Chat extends ChatSummary {
   messages: ChatItem[];
 }
+
+export interface GoalEntry {
+  id: number;
+  amount: number; // negative when money was taken back out
+  date: string;
+}
+
+export interface Goal {
+  id: number;
+  name: string;
+  target: number;
+  deadline: string | null;
+  saved: number;
+  entries: GoalEntry[]; // the latest few, newest first
+}
+
+export interface CategoryInsight {
+  name: string;
+  spent: number;
+  /** The rest are null without earlier months to compare with; forecast only for the current month */
+  usual_by_now: number | null;
+  usual_month: number | null;
+  forecast: number | null;
+  /** Much the same every month in a few payments, like rent. `usual_by_now` is then the whole month's */
+  regular: boolean;
+}
+
+/** From the last payday to the next one. No figure without a recent salary, or once the next one is overdue. */
+export type SafeToSpend =
+  | { status: "no_pay" }
+  | { status: "pay_due"; until: string }
+  | {
+      status: "ok"; since: string; until: string; days_left: number;
+      received: number; spent: number; left: number; per_day: number;
+      set_aside: { name: string; amount: number }[];
+      /** Bills in another currency or without an amount, which the figure leaves out */
+      not_counted: number;
+    };
+
+export interface Insights {
+  month: string;
+  is_current: boolean;
+  income: number;
+  spent: number;
+  /** `complete` is false when the user started partway through that month */
+  previous: { spent_by_now: number; spent: number; complete: boolean };
+  forecast: { total: number; basis: "history" | "pace"; months: number } | null;
+  /** Null for past months */
+  safe_to_spend: SafeToSpend | null;
+  upcoming: UpcomingMoney[];
+  trend: { month: string; income: number; spent: number }[];
+  daily: { day: number; spent: number | null; previous: number | null }[];
+  categories: CategoryInsight[];
+}

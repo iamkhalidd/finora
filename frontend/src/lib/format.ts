@@ -57,7 +57,10 @@ export function dayHeading(iso: string): string {
   const yesterday = new Date(Date.now() - 86400000);
   if (d.toDateString() === today.toDateString()) return "Today";
   if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return d.toLocaleDateString("en-NG", { weekday: "short", day: "numeric", month: "short" });
+  return d.toLocaleDateString("en-NG", {
+    weekday: "short", day: "numeric", month: "short",
+    ...(d.getFullYear() !== today.getFullYear() && { year: "numeric" }),
+  });
 }
 
 export function currentMonth(): string {

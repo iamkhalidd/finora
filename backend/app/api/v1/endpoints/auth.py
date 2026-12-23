@@ -63,8 +63,12 @@ async def login(credentials: LoginRequest, response: Response, db: AsyncSession 
 
 @router.post("/logout")
 async def logout(response: Response):
-    response.delete_cookie(key="accessToken")
-    response.delete_cookie(key="refreshToken")
+    # Browsers ignore the removal unless the attributes match the ones the cookie was set with
+    for key in ("accessToken", "refreshToken"):
+        response.delete_cookie(
+            key=key, httponly=True, secure=settings.COOKIE_SECURE,
+            samesite="none" if settings.COOKIE_SECURE else "lax",
+        )
     return {"detail": "Successfully logged out"}
 
 

@@ -29,6 +29,8 @@ async def test_triage_reads_a_task(monkeypatch):
 
 
 async def test_tasks_from_email_reminders_and_briefing(auth_client, configured, monkeypatch):
+    # In the future whenever the test runs, so it sorts after today's task
+    due = str(tasks.local_today("Africa/Lagos") + timedelta(days=2))
     account_id = await _connect(auth_client, monkeypatch)
     inbox = {
         "m1": gmail_raw("m1", "t1", "Bola HR <hr@work.com>", "Contract", "Please send the signed contract by Wednesday"),
@@ -44,7 +46,7 @@ async def test_tasks_from_email_reminders_and_briefing(auth_client, configured, 
     async def fake_triage(email, user_name):
         if email["subject"] == "Contract":
             return {"category": "needs_reply", "priority": "high", "needs_reply": True, "summary": "Contract",
-                    "task": {"title": "Send the signed contract", "due": "2026-12-09"}}
+                    "task": {"title": "Send the signed contract", "due": due}}
         return {"category": "newsletter", "priority": "low", "needs_reply": False, "summary": "Sale",
                 "task": {"title": "Buy shoes", "due": None}}
 
@@ -56,7 +58,7 @@ async def test_tasks_from_email_reminders_and_briefing(auth_client, configured, 
 
     listed = (await auth_client.get("/api/v1/assistant/tasks")).json()
     assert [(t["title"], t["source"], t["due_on"], t["email_subject"], t["email_from"]) for t in listed] == [
-        ("Send the signed contract", "email", "2026-12-09", "Contract", "Bola HR"),
+        ("Send the signed contract", "email", due, "Contract", "Bola HR"),
     ]
 
     today = tasks.local_today("Africa/Lagos")
@@ -70,8 +72,8 @@ async def test_tasks_from_email_reminders_and_briefing(auth_client, configured, 
     assert bad.status_code == 422
 
     # The reminder that is due goes out once
-    due = (await auth_client.post("/api/v1/assistant/tasks/reminders")).json()
-    assert [t["title"] for t in due] == ["Call mum"]
+    sent = (await auth_client.post("/api/v1/assistant/tasks/reminders")).json()
+    assert [t["title"] for t in sent] == ["Call mum"]
     assert (await auth_client.post("/api/v1/assistant/tasks/reminders")).json() == []
 
     # Moving the date keeps the reminder's time and arms it again

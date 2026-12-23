@@ -7,6 +7,7 @@ import BottomSheet from "@/components/ui/BottomSheet";
 import { AmountInput, ConfirmDelete, Field, MonthSwitcher } from "@/components/ui/Controls";
 import { EmptyState, ErrorState, FormError, SkeletonRows } from "@/components/ui/States";
 import { useBudgetMutations, useBudgets } from "@/hooks/useBudgets";
+import { useInsights } from "@/hooks/useInsights";
 import { useSummary } from "@/hooks/useTransactions";
 import { categoryIcon, EXPENSE_CATEGORIES } from "@/lib/categories";
 import { currentMonth, daysLeftInMonth, errorMessage, monthLabel, naira, shiftMonth } from "@/lib/format";
@@ -34,6 +35,7 @@ export default function BudgetsPage() {
   const { data: budgets, isLoading, isError, refetch } = useBudgets(month);
   const { data: summary } = useSummary(month);
   const { data: lastMonth } = useSummary(shiftMonth(month, -1));
+  const { data: insights } = useInsights(currentMonth());
   const { create, update, remove } = useBudgetMutations(month);
 
   const [sheet, setSheet] = useState<SheetState>(null);
@@ -76,6 +78,11 @@ export default function BudgetsPage() {
   const days = daysLeftInMonth();
   const unbudgeted = (summary?.categories ?? []).filter((c) => !budgeted.has(c.name));
   const lastSpent = (name: string) => lastMonth?.categories.find((c) => c.name === name)?.value ?? 0;
+  /** Where a budget is likely to end the month, when that's past its limit */
+  const headingOver = (b: Budget) => {
+    const total = isCurrent ? insights?.categories.find((c) => c.name === b.category)?.forecast ?? 0 : 0;
+    return b.spent < b.limit && total > b.limit ? Math.round(total) : null;
+  };
 
   return (
     <>
@@ -113,7 +120,7 @@ export default function BudgetsPage() {
                 <p className="text-sm mt-4">
                   {remaining > 0 ? (
                     <>
-                      <b className="tabular-nums">{naira(remaining)}</b> <span className="text-hero-muted">left. That&apos;s about</span>{" "}
+                      <b className="tabular-nums">{naira(remaining)}</b> <span className="text-hero-muted">left in these budgets, about</span>{" "}
                       <b className="tabular-nums">{naira(Math.floor(remaining / days))}</b> <span className="text-hero-muted">a day for {days} day{days === 1 ? "" : "s"}.</span>
                     </>
                   ) : (
@@ -127,6 +134,7 @@ export default function BudgetsPage() {
               {list.map((b) => {
                 const pct = b.limit ? (b.spent / b.limit) * 100 : 0;
                 const left = b.limit - b.spent;
+                const heading = headingOver(b);
                 return (
                   <button key={b.id} onClick={() => openEdit(b)} className="card text-left p-4 flex flex-col gap-3 hover:bg-surface-2/50 transition-colors">
                     <div className="flex items-center gap-3">
@@ -142,6 +150,7 @@ export default function BudgetsPage() {
                     <Progress pct={pct} />
                     <p className={`text-xs font-semibold ${left >= 0 ? "text-muted" : "text-expense"}`}>
                       {left >= 0 ? `${naira(left)} left` : `${naira(-left)} over`}
+                      {heading !== null && <span className="text-warn"> · heading for {naira(heading)}</span>}
                     </p>
                   </button>
                 );

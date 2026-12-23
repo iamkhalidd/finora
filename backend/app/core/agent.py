@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Optional
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core import mail, money, schedule, tasks
+from app.core import goals, insights, mail, money, schedule, tasks
 from app.core.config import settings
 from app.integrations import deepseek, google
 from app.models.assistant import (
@@ -332,6 +332,37 @@ async def get_budgets(ctx: Ctx, args: dict):
         {"category": b.category, "limit": b.limit, "spent": round(float(spent.get(b.category) or 0), 2),
          "left": round(b.limit - float(spent.get(b.category) or 0), 2)}
         for b in budgets
+    ]}
+
+
+@tool(
+    "month_outlook",
+    "Where this month is heading (Naira): forecast spending by month end, how much is safe to spend per day "
+    "until the next payday, income and spending for the last 6 months, and each category against its usual "
+    "level. safe_to_spend counts only money logged since the last salary, less what is in set_aside; it knows "
+    "nothing about bank balances or savings, so say so when it matters. Status no_pay or pay_due means there "
+    "is no safe figure: don't work one out. Use it for 'can I afford', 'am I on track' and 'how do I compare with last month' questions.",
+    {"month": {"type": "string", "description": "YYYY-MM, default this month"}},
+)
+async def month_outlook(ctx: Ctx, args: dict):
+    today = mail.local_now(await mail.settings_for(ctx.db, ctx.user.id)).date()
+    try:
+        month = datetime.strptime(str(args.get("month") or today.strftime("%Y-%m"))[:7], "%Y-%m").date()
+    except ValueError:
+        raise ValueError("month must look like 2026-12")
+    data = await insights.month_insights(ctx.db, ctx.user.id, month, today)
+    data.pop("daily")  # chart data, no use in an answer
+    return data
+
+
+@tool(
+    "savings_goals",
+    "The user's savings goals: target, amount saved so far and deadline (Naira).",
+    {},
+)
+async def savings_goals(ctx: Ctx, args: dict):
+    return {"goals": [
+        {k: g[k] for k in ("name", "target", "saved", "deadline")} for g in await goals.list_goals(ctx.db, ctx.user.id)
     ]}
 
 

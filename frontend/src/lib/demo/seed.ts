@@ -1,4 +1,4 @@
-import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, Budget, Chat, ConnectedAccount, ImportedTransaction, Task, Trade, Transaction, User } from "@/lib/types";
+import type { AssistantAction, AssistantEmail, AssistantSettings, Briefing, Budget, Chat, ConnectedAccount, Goal, ImportedTransaction, Task, Trade, Transaction, User } from "@/lib/types";
 import { toLocalISO } from "@/lib/format";
 
 /** Like the API type, but the store also keeps items the user already handled. */
@@ -21,6 +21,7 @@ export interface DemoState {
     moneyHidden?: number[];
     tasks?: Task[];
   };
+  goals?: Goal[];
   nextId: number;
 }
 
@@ -65,9 +66,8 @@ export function seedDemo(now = new Date()): DemoState {
     const month = new Date(now.getFullYear(), now.getMonth() - back, 1);
     const lastDay = back === 0 ? now.getDate() : new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
     const daysInMonth = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
-    // Salary lands on the 25th; in the current month it shows up by today so the overview isn't empty
-    add({ amount: 420000, type: "income", category: "Salary", notes: "Paystack Ltd", date: at(month, Math.min(25, lastDay), 9) });
-    if (back !== 1) add({ amount: 60000, type: "income", category: "Freelance", notes: "Logo design for a client", date: at(month, Math.min(12, lastDay), 15) });
+    if (lastDay >= 25) add({ amount: 420000, type: "income", category: "Salary", notes: "Paystack Ltd", date: at(month, 25, 9) });
+    if (back !== 1 && lastDay >= 12) add({ amount: 60000, type: "income", category: "Freelance", notes: "Logo design for a client", date: at(month, 12, 15) });
     if (back === 2) add({ amount: 250000, type: "expense", category: "Rent & Housing", notes: "Quarterly rent share", date: at(month, 2, 11) });
     for (const [category, notes, min, max, times] of MONTHLY) {
       for (let i = 0; i < times; i++) {

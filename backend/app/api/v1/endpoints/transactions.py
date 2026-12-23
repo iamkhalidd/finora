@@ -1,6 +1,6 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Query
-from sqlalchemy import select, and_, desc, func
+from sqlalchemy import select, and_, desc, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.dates import month_range, to_naive
 from app.db.session import get_db
@@ -28,6 +28,7 @@ async def _get_owned(db: AsyncSession, id: int, user: User) -> Transaction:
 async def get_transactions(
     month: Optional[str] = Query(None, description="YYYY-MM; omit for all time"),
     type: Optional[str] = Query(None, pattern="^(income|expense)$"),
+    q: Optional[str] = Query(None, max_length=100, description="Words in the category or note"),
     limit: Optional[int] = Query(None, ge=1, le=500),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
@@ -42,6 +43,12 @@ async def get_transactions(
         query = query.where(and_(Transaction.date >= start, Transaction.date < end))
     if type:
         query = query.where(Transaction.type == type)
+    q = (q or "").replace("\x00", "").strip()  # Postgres can't hold a NUL character
+    if q:
+        query = query.where(or_(
+            Transaction.category.icontains(q, autoescape=True),
+            Transaction.notes.icontains(q, autoescape=True),
+        ))
     if limit:
         query = query.limit(limit)
 
